@@ -1,0 +1,251 @@
+export type AppRole = 'customer' | 'rider' | 'admin';
+export type AccountStatus = 'active' | 'suspended' | 'deactivated';
+export type RiderApprovalStatus =
+  | 'pending_approval'
+  | 'approved'
+  | 'rejected'
+  | 'suspended';
+export type InvitationStatus = 'pending' | 'redeemed' | 'revoked' | 'expired';
+export type RideRequestStatus =
+  | 'draft'
+  | 'open'
+  | 'negotiating'
+  | 'agreed'
+  | 'rider_en_route'
+  | 'in_progress'
+  | 'completed'
+  | 'cancelled'
+  | 'expired';
+export type OfferStatus =
+  | 'pending'
+  | 'accepted'
+  | 'declined'
+  | 'countered'
+  | 'withdrawn'
+  | 'expired';
+export type OfferActorType = 'customer' | 'rider';
+export type NotificationStatus =
+  | 'queued'
+  | 'sent'
+  | 'viewed'
+  | 'responded'
+  | 'expired';
+export type FeedbackSubjectType = 'rider' | 'customer' | 'trip' | 'app';
+
+export interface ProfileRecord {
+  id: string;
+  role: AppRole;
+  account_status: AccountStatus;
+  full_name: string;
+  phone: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InvitationRecord {
+  id: string;
+  token_hash: string;
+  code_prefix: string;
+  invited_full_name: string | null;
+  invited_phone: string;
+  invited_email: string | null;
+  pilot_area_code: string;
+  status: InvitationStatus;
+  issued_by_admin_id: string;
+  redeemed_by_user_id: string | null;
+  notes: string | null;
+  expires_at: string;
+  redeemed_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RiderRecord {
+  profile_id: string;
+  invitation_id: string;
+  approval_status: RiderApprovalStatus;
+  approved_by_admin_id: string | null;
+  approved_at: string | null;
+  rejection_reason: string | null;
+  pilot_area_code: string;
+  vehicle_type: 'okada';
+  plate_number: string | null;
+  bike_model: string | null;
+  bike_color: string | null;
+  is_online: boolean;
+  last_seen_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomerRecord {
+  id: string;
+  profile_id: string | null;
+  display_name: string | null;
+  contact_phone: string | null;
+  phone_verified: boolean;
+  is_guest: boolean;
+  status: AccountStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ZoneRecord {
+  id: string;
+  pilot_area_code: string;
+  code: string;
+  name: string;
+  description: string | null;
+  boundary_geojson: Record<string, unknown> | null;
+  is_active: boolean;
+  created_by_admin_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LandmarkRecord {
+  id: string;
+  zone_id: string;
+  name: string;
+  slug: string;
+  landmark_type: string;
+  address_note: string | null;
+  latitude: number;
+  longitude: number;
+  is_verified: boolean;
+  verified_by_admin_id: string | null;
+  verified_at: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DirectionalRoutePriceRecord {
+  id: string;
+  origin_landmark_id: string;
+  destination_landmark_id: string;
+  currency: 'NGN';
+  min_fare_ngn: number;
+  recommended_fare_ngn: number;
+  max_fare_ngn: number;
+  is_active: boolean;
+  updated_by_admin_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DirectionalZonePriceRecord {
+  id: string;
+  origin_zone_id: string;
+  destination_zone_id: string;
+  currency: 'NGN';
+  min_fare_ngn: number;
+  recommended_fare_ngn: number;
+  max_fare_ngn: number;
+  is_active: boolean;
+  updated_by_admin_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RideRequestRecord {
+  id: string;
+  customer_id: string;
+  pilot_area_code: string;
+  vehicle_type: 'okada';
+  pickup_landmark_id: string;
+  dropoff_landmark_id: string;
+  pickup_zone_id: string;
+  dropoff_zone_id: string;
+  pickup_note: string | null;
+  dropoff_note: string | null;
+  proposed_fare_ngn: number;
+  guidance_min_fare_ngn: number | null;
+  guidance_recommended_fare_ngn: number | null;
+  guidance_max_fare_ngn: number | null;
+  agreed_fare_ngn: number | null;
+  status: RideRequestStatus;
+  matched_rider_id: string | null;
+  customer_agreed_at: string | null;
+  rider_agreed_at: string | null;
+  cancelled_by_role: AppRole | null;
+  cancellation_reason: string | null;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OfferRecord {
+  id: string;
+  ride_request_id: string;
+  rider_id: string;
+  actor_type: OfferActorType;
+  proposed_fare_ngn: number;
+  note: string | null;
+  status: OfferStatus;
+  parent_offer_id: string | null;
+  expires_at: string;
+  responded_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RequestNotificationRecord {
+  id: string;
+  ride_request_id: string;
+  rider_id: string;
+  status: NotificationStatus;
+  sent_at: string | null;
+  viewed_at: string | null;
+  responded_at: string | null;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EventRecord {
+  id: string;
+  ride_request_id: string;
+  actor_role: AppRole;
+  actor_user_id: string | null;
+  actor_customer_id: string | null;
+  event_type: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface FeedbackRecord {
+  id: string;
+  ride_request_id: string;
+  author_role: 'customer' | 'rider';
+  author_customer_id: string | null;
+  author_user_id: string | null;
+  subject_type: FeedbackSubjectType;
+  rating: number;
+  comment: string | null;
+  created_at: string;
+}
+
+export interface AdminAuditLogRecord {
+  id: string;
+  admin_user_id: string;
+  action: string;
+  target_table: string;
+  target_id: string | null;
+  before_state: Record<string, unknown> | null;
+  after_state: Record<string, unknown> | null;
+  reason: string | null;
+  ip_hash: string | null;
+  created_at: string;
+}
+
+export interface AppConfigRecord {
+  key: string;
+  value: unknown;
+  description: string | null;
+  is_public: boolean;
+  updated_by_admin_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
