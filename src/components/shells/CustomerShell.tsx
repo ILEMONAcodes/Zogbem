@@ -2,15 +2,29 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
-import { Compass, MapPin, ShieldCheck, UserCheck } from 'lucide-react';
-import { BRAND_CONFIG } from '@/config/brand';
+import { Clock, HelpCircle, Home, User } from 'lucide-react';
 import { BrandWordmark } from '@/components/ui/BrandWordmark';
+import { BottomNavBar, type BottomNavItem } from '@/components/ui/BottomNavBar';
 import { Button } from '@/components/ui/Button';
-import { EmptyState } from '@/components/ui/EmptyState';
-import { FormField } from '@/components/ui/FormField';
-import { StatusIndicator } from '@/components/ui/StatusIndicator';
-import { SurfaceCard } from '@/components/ui/SurfaceCard';
-import { PilotMapShell } from '@/components/map/PilotMapShell';
+import { CustomerDiscoveryFlow } from '@/components/customer/CustomerDiscoveryFlow';
+import {
+  CustomerActiveRideFlow,
+  deriveCustomerActiveStage,
+} from '@/components/customer/CustomerActiveRideFlow';
+import { CustomerRidesHistory } from '@/components/customer/CustomerRidesHistory';
+import {
+  CustomerHelpView,
+  CustomerProfileView,
+} from '@/components/customer/CustomerProfileAndHelp';
+import type {
+  CustomerActiveRideView,
+  CustomerActiveStage,
+  CustomerDestinationOption,
+  CustomerDiscoveryStep,
+  CustomerHistoryItem,
+  CustomerRideDraft,
+  CustomerTab,
+} from '@/components/customer/types';
 
 export interface CustomerInitialSession {
   dbConfigured: boolean;
@@ -25,11 +39,24 @@ export interface CustomerInitialSession {
 
 interface CustomerShellProps {
   initialSession: CustomerInitialSession;
+  initialActiveRide?: CustomerActiveRideView | null;
+  initialDestinations?: CustomerDestinationOption[];
+  initialRideHistory?: CustomerHistoryItem[];
 }
 
-type CustomerSection = 'request' | 'landmarks' | 'session';
+const CUSTOMER_NAV_ITEMS: BottomNavItem<CustomerTab>[] = [
+  { id: 'home', label: 'Home', Icon: Home },
+  { id: 'rides', label: 'Rides', Icon: Clock },
+  { id: 'help', label: 'Help', Icon: HelpCircle },
+  { id: 'profile', label: 'Profile', Icon: User },
+];
 
-export function CustomerShell({ initialSession }: CustomerShellProps) {
+export function CustomerShell({
+  initialSession,
+  initialActiveRide = null,
+  initialDestinations = [],
+  initialRideHistory = [],
+}: CustomerShellProps) {
   const [session, setSession] = useState<CustomerInitialSession>(initialSession);
   const [displayName, setDisplayName] = useState(initialSession.displayName ?? '');
   const [contactPhone, setContactPhone] = useState(initialSession.contactPhone ?? '');
@@ -38,7 +65,23 @@ export function CustomerShell({ initialSession }: CustomerShellProps) {
     tone: 'success' | 'warning' | 'danger';
     message: string;
   } | null>(null);
-  const [activeTab, setActiveTab] = useState<CustomerSection>('request');
+
+  const [activeTab, setActiveTab] = useState<CustomerTab>('home');
+  const [discoveryStep, setDiscoveryStep] = useState<CustomerDiscoveryStep>('C01');
+  const [activeRide, setActiveRide] = useState<CustomerActiveRideView | null>(
+    initialActiveRide
+  );
+  const [activeStageOverride, setActiveStageOverride] =
+    useState<CustomerActiveStage | null>(null);
+
+  const [draft, setDraft] = useState<CustomerRideDraft>({
+    pickupCoords: null,
+    pickupNote: '',
+    pickupConfirmed: false,
+    destination: null,
+    guidance: null,
+    proposedFareNgn: '',
+  });
 
   async function handleStartOrUpdateSession() {
     setBusy(true);
@@ -148,49 +191,42 @@ export function CustomerShell({ initialSession }: CustomerShellProps) {
     }
   }
 
-  function jumpToSection(section: CustomerSection) {
-    setActiveTab(section);
-    const el = document.getElementById(`customer-${section}`);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  }
+  const activeStage = activeRide
+    ? activeStageOverride ?? deriveCustomerActiveStage(activeRide)
+    : null;
 
   return (
-    <div className="min-h-screen bg-canvas pb-20 sm:pb-12">
-      {/* Top Bar: 3-zone contract; never links to /admin */}
+    <div className="min-h-screen bg-canvas pb-20 md:pb-12">
+      {/* Top Bar: 3-zone contract; NEVER links to /admin */}
       <header className="sticky top-0 z-30 border-b border-hairline bg-surface/95 backdrop-blur-sm">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-8 px-4 sm:h-16 sm:px-6 lg:px-8">
+        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-6 px-4 sm:h-16 sm:px-6 lg:px-8">
           <BrandWordmark href="/" />
 
           <nav
             aria-label="Customer navigation"
             className="hidden items-center gap-6 text-sm font-medium text-ink-muted md:flex"
           >
-            <button
-              type="button"
-              onClick={() => jumpToSection('request')}
-              className="whitespace-nowrap shrink-0 transition-colors hover:text-brand-navy"
-            >
-              Ride Shell
-            </button>
-            <button
-              type="button"
-              onClick={() => jumpToSection('landmarks')}
-              className="whitespace-nowrap shrink-0 transition-colors hover:text-brand-navy"
-            >
-              Landmarks
-            </button>
-            <button
-              type="button"
-              onClick={() => jumpToSection('session')}
-              className="whitespace-nowrap shrink-0 transition-colors hover:text-brand-navy"
-            >
-              Guest Session
-            </button>
+            {CUSTOMER_NAV_ITEMS.map(({ id, label }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setActiveTab(id)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`whitespace-nowrap shrink-0 border-b-2 py-1 transition-colors ${
+                    active
+                      ? 'border-brand-amber font-semibold text-brand-navy'
+                      : 'border-transparent hover:text-brand-navy'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
             <Link
               href="/rider"
-              className="whitespace-nowrap shrink-0 transition-colors hover:text-brand-navy"
+              className="whitespace-nowrap shrink-0 border-b-2 border-transparent py-1 transition-colors hover:text-brand-navy"
             >
               Rider Portal
             </Link>
@@ -200,262 +236,94 @@ export function CustomerShell({ initialSession }: CustomerShellProps) {
             {session.authenticated ? (
               <Button
                 variant="secondary"
-                onClick={handleEndSession}
-                disabled={busy}
+                size="sm"
+                onClick={() => setActiveTab('profile')}
               >
-                End Session
+                {session.displayName?.trim() || 'Guest Profile'}
               </Button>
             ) : (
               <Button
                 variant="accent"
+                size="sm"
                 onClick={handleStartOrUpdateSession}
                 disabled={busy}
               >
-                {busy ? 'Starting...' : 'Start Guest Session'}
+                {busy ? (
+                  'Starting...'
+                ) : (
+                  <>
+                    <span className="sm:hidden">Guest</span>
+                    <span className="hidden sm:inline">Start Guest Session</span>
+                  </>
+                )}
               </Button>
             )}
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
-        {/* Hero Band */}
-        <section className="mb-8 rounded-xl bg-brand-navy px-6 py-8 text-white sm:px-8 sm:py-10">
-          <div className="max-w-3xl">
-            <p className="text-xs font-medium text-brand-amber">
-              {BRAND_CONFIG.pilotArea.city} Pilot · {BRAND_CONFIG.pilotArea.serviceMode} · Direct Fare Agreement
-            </p>
-            <h1 className="mt-2.5 text-2xl font-bold tracking-tight text-balance sm:text-4xl">
-              Request an okada across verified {BRAND_CONFIG.pilotArea.city} landmarks.
-            </h1>
-            <p className="mt-3 max-w-2xl text-sm leading-relaxed text-white/80 sm:text-base">
-              Propose your fare with transparent route and zone guidance, negotiate directly with
-              approved riders, and start your trip only after both parties agree.
-            </p>
-            <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-white/75">
-              <span>Okada only</span>
-              <span aria-hidden="true">·</span>
-              <span>No online payments or wallets</span>
-              <span aria-hidden="true">·</span>
-              <span>Private anonymous customer identity</span>
-            </div>
-          </div>
-        </section>
+      <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6 sm:py-7 lg:px-8">
+        {activeTab === 'home' &&
+          (activeRide && activeStage ? (
+            <CustomerActiveRideFlow
+              stage={activeStage}
+              ride={activeRide}
+              onProceedToTracking={() => setActiveStageOverride('C09')}
+              onOpenFeedback={() => setActiveStageOverride('C13')}
+              onReturnHome={() => {
+                setActiveRide(null);
+                setActiveStageOverride(null);
+                setDiscoveryStep('C01');
+              }}
+            />
+          ) : (
+            <CustomerDiscoveryFlow
+              step={discoveryStep}
+              onStepChange={setDiscoveryStep}
+              draft={draft}
+              onDraftChange={setDraft}
+              dbConfigured={session.dbConfigured}
+              sessionAuthenticated={session.authenticated}
+              verifiedDestinations={initialDestinations}
+              onStartSessionPrompt={() => setActiveTab('profile')}
+            />
+          ))}
 
-        {/* Responsive 2-Column Workspace */}
-        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
-          {/* Primary Column */}
-          <div className="space-y-6 lg:col-span-7">
-            <SurfaceCard
-              id="customer-request"
-              title="Ride Request Workspace"
-              description="Phase 1 establishes anonymous customer authentication, verified landmark architecture, and fare-guidance storage. Live matching and fare negotiation arrive in Stage 2."
-            >
-              <div className="space-y-5">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div className="rounded-lg border border-hairline bg-canvas/50 p-4">
-                    <p className="text-xs font-medium text-ink-muted">Transport Mode</p>
-                    <p className="mt-1 text-base font-semibold text-ink">Okada only</p>
-                    <p className="mt-1 text-xs text-ink-muted">
-                      Enforced at both application and database schema levels.
-                    </p>
-                  </div>
-                  <div className="rounded-lg border border-hairline bg-canvas/50 p-4">
-                    <p className="text-xs font-medium text-ink-muted">Trip Start Rule</p>
-                    <p className="mt-1 text-base font-semibold text-ink">
-                      Mutual agreement required
-                    </p>
-                    <p className="mt-1 text-xs text-ink-muted">
-                      Trips cannot begin until customer and rider both confirm the fare.
-                    </p>
-                  </div>
-                </div>
+        {activeTab === 'rides' && (
+          <CustomerRidesHistory
+            rides={initialRideHistory}
+            sessionAuthenticated={session.authenticated}
+            onStartRequest={() => {
+              setActiveTab('home');
+              setDiscoveryStep('C01');
+            }}
+          />
+        )}
 
-                <EmptyState
-                  title="Ride matching and negotiation begin in Stage 2"
-                  description="Stage 1 does not dispatch requests or run fare offers yet. Once an administrator verifies Ilorin pilot landmarks and fares, Stage 2 will unlock live requests here."
-                />
-              </div>
-            </SurfaceCard>
+        {activeTab === 'help' && <CustomerHelpView />}
 
-            <SurfaceCard
-              id="customer-landmarks"
-              title="Verified Landmarks & Fare Guidance"
-              description="Directional route and zone fare guidance for the Ilorin pilot area."
-            >
-              <EmptyState
-                title="No verified landmarks or fares published yet"
-                description="By design, no fabricated landmarks, coordinates, or fare estimates are pre-populated. Verified records will appear automatically once created by an administrator."
-              />
-            </SurfaceCard>
-          </div>
-
-          {/* Secondary Column: Guest Session & Leaflet Map */}
-          <div className="space-y-6 lg:col-span-5">
-            <SurfaceCard
-              id="customer-session"
-              title="Customer Guest Session"
-              description="Anonymous authentication isolating your ride requests and live updates under Row Level Security without requiring an email or password."
-            >
-              <div className="space-y-4">
-                {!session.dbConfigured ? (
-                  <StatusIndicator
-                    tone="warning"
-                    label="Authentication service unavailable"
-                    detail="Connect the application to Supabase with Anonymous Sign-Ins enabled to activate guest customer sessions."
-                  />
-                ) : session.authenticated ? (
-                  <div className="space-y-2">
-                    <StatusIndicator
-                      tone="success"
-                      label="Active anonymous guest session"
-                      detail="Authenticated via Supabase Auth and scoped strictly to your private customer record."
-                    />
-                    <dl className="mt-3 grid grid-cols-1 gap-2 border-t border-hairline pt-3 text-xs">
-                      <div className="flex items-center justify-between gap-4">
-                        <dt className="text-ink-muted">Customer ID</dt>
-                        <dd className="font-mono text-ink tabular-nums">
-                          {session.customerId ? `${session.customerId.slice(0, 8)}…` : '—'}
-                        </dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-4">
-                        <dt className="text-ink-muted">Auth Identity</dt>
-                        <dd className="font-mono text-ink tabular-nums">
-                          {session.userId ? `${session.userId.slice(0, 8)}…` : '—'}
-                        </dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-4">
-                        <dt className="text-ink-muted">Phone Status</dt>
-                        <dd className="text-ink">
-                          {session.contactPhone
-                            ? session.phoneVerified
-                              ? 'Verified'
-                              : 'Unverified contact number'
-                            : 'Not supplied yet'}
-                        </dd>
-                      </div>
-                    </dl>
-                  </div>
-                ) : (
-                  <StatusIndicator
-                    tone="neutral"
-                    label="No active guest session"
-                    detail="Start as a guest now, or supply your name and phone number when making your first ride request."
-                  />
-                )}
-
-                <div className="space-y-3 pt-1">
-                  <FormField
-                    id="guest-display-name"
-                    label="Name for riders (optional until first request)"
-                    placeholder="e.g. Amina"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    helperText="Stored only under your private customer profile."
-                    maxLength={80}
-                  />
-                  <FormField
-                    id="guest-contact-phone"
-                    label="Contact phone (optional, unverified)"
-                    type="tel"
-                    placeholder="e.g. 0803 000 0000"
-                    value={contactPhone}
-                    onChange={(e) => setContactPhone(e.target.value)}
-                    helperText="Used only so matched riders can coordinate pickup. Not treated as a verified phone login."
-                    maxLength={25}
-                  />
-                  <Button
-                    variant="primary"
-                    size="lg"
-                    fullWidth
-                    onClick={handleStartOrUpdateSession}
-                    disabled={busy}
-                  >
-                    {busy
-                      ? session.authenticated
-                        ? 'Saving guest details...'
-                        : 'Starting guest session...'
-                      : session.authenticated
-                        ? 'Save Guest Contact Details'
-                        : 'Start Anonymous Guest Session'}
-                  </Button>
-                </div>
-
-                {feedback && (
-                  <div className="border-t border-hairline pt-3">
-                    <StatusIndicator
-                      tone={feedback.tone}
-                      label={
-                        feedback.tone === 'success'
-                          ? 'Updated'
-                          : feedback.tone === 'warning'
-                            ? 'Notice'
-                            : 'Error'
-                      }
-                      detail={feedback.message}
-                    />
-                  </div>
-                )}
-              </div>
-            </SurfaceCard>
-
-            <SurfaceCard
-              title={`${BRAND_CONFIG.pilotArea.city} Pilot Map Viewport`}
-              description="Leaflet map foundation ready for admin-verified pilot landmarks."
-            >
-              <PilotMapShell
-                caption="Showing general Ilorin city viewport only. No unverified landmark pins or coordinates are plotted."
-              />
-            </SurfaceCard>
-          </div>
-        </div>
+        {activeTab === 'profile' && (
+          <CustomerProfileView
+            session={session}
+            displayName={displayName}
+            contactPhone={contactPhone}
+            busy={busy}
+            feedback={feedback}
+            onDisplayNameChange={setDisplayName}
+            onContactPhoneChange={setContactPhone}
+            onSaveSession={handleStartOrUpdateSession}
+            onEndSession={handleEndSession}
+          />
+        )}
       </main>
 
-      {/* Mobile Bottom Tab Bar (60px height; strictly <= 15% mobile viewport sticky cap) */}
-      <nav
-        aria-label="Mobile customer navigation"
-        className="fixed right-0 bottom-0 left-0 z-40 border-t border-hairline bg-surface/95 backdrop-blur-md md:hidden"
-      >
-        <div className="grid h-15 grid-cols-4 items-center">
-          <button
-            type="button"
-            onClick={() => jumpToSection('request')}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-              activeTab === 'request' ? 'text-brand-navy' : 'text-ink-muted'
-            }`}
-          >
-            <Compass className="h-5 w-5" aria-hidden="true" />
-            <span>Ride</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => jumpToSection('landmarks')}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-              activeTab === 'landmarks' ? 'text-brand-navy' : 'text-ink-muted'
-            }`}
-          >
-            <MapPin className="h-5 w-5" aria-hidden="true" />
-            <span>Landmarks</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => jumpToSection('session')}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-              activeTab === 'session' ? 'text-brand-navy' : 'text-ink-muted'
-            }`}
-          >
-            <ShieldCheck className="h-5 w-5" aria-hidden="true" />
-            <span>Session</span>
-          </button>
-          <Link
-            href="/rider"
-            className="flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-ink-muted"
-          >
-            <UserCheck className="h-5 w-5" aria-hidden="true" />
-            <span>Rider</span>
-          </Link>
-        </div>
-      </nav>
+      {/* Standardized 4-tab mobile bottom nav: Home / Rides / Help / Profile */}
+      <BottomNavBar
+        items={CUSTOMER_NAV_ITEMS}
+        activeId={activeTab}
+        onSelect={(tab) => setActiveTab(tab)}
+        ariaLabel="Mobile customer navigation"
+      />
     </div>
   );
 }

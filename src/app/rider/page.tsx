@@ -16,6 +16,8 @@ export default async function RiderPage() {
         fullName: auth.profile?.full_name ?? null,
         approvalStatus: auth.rider?.approval_status ?? null,
         plateNumber: auth.rider?.plate_number ?? null,
+        bikeModel: auth.rider?.bike_model ?? null,
+        bikeColor: auth.rider?.bike_color ?? null,
         isOnline: auth.rider?.is_online ?? false,
       }}
     />
