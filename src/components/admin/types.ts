@@ -1,4 +1,8 @@
 import type { RideRequestStatus, RiderApprovalStatus } from '@/types/database';
+import type { GeoJsonPolygon, ZoneWardAssociation } from '@/lib/admin/zones';
+import type { AdminGeographyCatalogueResponse } from '@/lib/admin/geography';
+
+export type AdminGeographyCatalogueState = AdminGeographyCatalogueResponse;
 
 export type AdminSectionId =
   | 'overview'
@@ -51,10 +55,18 @@ export interface AdminLandmarkRow {
 export interface AdminZoneRow {
   id: string;
   code: string;
+  pilotAreaCode: string;
   name: string;
   description: string | null;
+  boundaryGeojson: GeoJsonPolygon | null;
+  hasValidBoundary: boolean;
+  vertexCount: number;
   linkedLandmarksCount: number;
+  wardLinks: ZoneWardAssociation[];
   isActive: boolean;
+  createdByAdminId: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface AdminRouteFareRow {

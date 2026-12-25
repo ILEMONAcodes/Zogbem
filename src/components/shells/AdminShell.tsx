@@ -39,7 +39,11 @@ import {
   AdminRideMonitoringSection,
   AdminSettingsSection,
 } from '@/components/admin/AdminMonitoringAndGovernance';
-import type { AdminSectionId } from '@/components/admin/types';
+import type {
+  AdminGeographyCatalogueState,
+  AdminSectionId,
+  AdminZoneRow,
+} from '@/components/admin/types';
 
 export interface AdminInitialCounts {
   zones: number;
@@ -58,6 +62,8 @@ export interface AdminInitialState {
   fullName: string | null;
   email: string | null;
   counts: AdminInitialCounts | null;
+  zones?: AdminZoneRow[];
+  geographyCatalogue?: AdminGeographyCatalogueState;
 }
 
 interface AdminShellProps {
@@ -359,7 +365,12 @@ export function AdminShell({ initialState }: AdminShellProps) {
           )}
 
           {section === 'zones' && (
-            <AdminZonesSection zonesCount={counts.zones} zones={[]} />
+            <AdminZonesSection
+              zonesCount={counts.zones}
+              zones={initialState.zones ?? []}
+              initialGeographyCatalogue={initialState.geographyCatalogue}
+              onRefresh={() => router.refresh()}
+            />
           )}
 
           {section === 'route-fares' && (

@@ -17,7 +17,16 @@ export function getSupabaseBrowserClient(): SupabaseClient | null {
   }
 
   if (!browserClient) {
-    browserClient = createBrowserClient(env.url, env.anonKey);
+    const isHttps =
+      typeof window !== 'undefined' && window.location.protocol === 'https:';
+    browserClient = createBrowserClient(env.url, env.anonKey, {
+      cookieOptions: isHttps
+        ? {
+            sameSite: 'none',
+            secure: true,
+          }
+        : undefined,
+    });
   }
   return browserClient;
 }

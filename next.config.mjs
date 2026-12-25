@@ -7,11 +7,17 @@ const nextConfig = {
   images: {
     unoptimized: true,
   },
-  webpack: (config) => {
+  webpack: (config, { dev }) => {
     config.resolve.alias = {
       ...(config.resolve.alias ?? {}),
       '@': path.resolve(process.cwd(), 'src'),
     };
+    if (dev) {
+      config.cache = {
+        type: 'memory',
+        maxGenerations: 1,
+      };
+    }
     return config;
   },
 };

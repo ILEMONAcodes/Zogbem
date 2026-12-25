@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 
 const rawArgs = process.argv.slice(2);
@@ -29,6 +30,14 @@ for (let i = 0; i < rawArgs.length; i += 1) {
   }
 }
 
+// Clear stale production build output before starting `next dev` so dev and prod
+// manifests/caches do not conflict on restart.
+const nextDir = path.resolve(process.cwd(), '.next');
+const prodBuildId = path.join(nextDir, 'BUILD_ID');
+if (fs.existsSync(prodBuildId)) {
+  fs.rmSync(nextDir, { recursive: true, force: true });
+}
+
 const nextBin = path.resolve(
   process.cwd(),
   'node_modules',
@@ -36,20 +45,38 @@ const nextBin = path.resolve(
   process.platform === 'win32' ? 'next.cmd' : 'next'
 );
 
+const existingNodeOptions = process.env.NODE_OPTIONS || '';
+const hasHeapLimit = existingNodeOptions.includes('--max-old-space-size');
+const nodeOptions = hasHeapLimit
+  ? existingNodeOptions
+  : `${existingNodeOptions} --max-old-space-size=1536`.trim();
+
 const child = spawn(
   nextBin,
   ['dev', '-p', String(port), '-H', String(hostname), ...passthrough],
-  { stdio: 'inherit' }
+  {
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      NEXT_TELEMETRY_DISABLED: '1',
+      NODE_OPTIONS: nodeOptions,
+    },
+  }
 );
 
 const forwardSignal = (signal) => {
   if (!child.killed) {
-    child.kill(signal);
+    try {
+      child.kill(signal);
+    } catch {
+      // Process already exited
+    }
   }
 };
 
 process.on('SIGINT', () => forwardSignal('SIGINT'));
 process.on('SIGTERM', () => forwardSignal('SIGTERM'));
+process.on('SIGHUP', () => forwardSignal('SIGHUP'));
 
 child.on('exit', (code, signal) => {
   if (signal) {

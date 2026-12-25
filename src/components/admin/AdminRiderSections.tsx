@@ -167,7 +167,7 @@ export function AdminRiderManagementSection({
             setBackendNotice(null);
           }}
           emptyTitle="No rider records loaded"
-          emptyDescription="Live rider directory queries and approve/reject mutations connect once Migration 0011 and the admin rider management API are deployed."
+          emptyDescription="Live rider directory queries and approve/reject mutations will connect here once the admin rider management API is wired to Migration 0011."
         />
       </SurfaceCard>
 
@@ -226,7 +226,7 @@ export function AdminRiderManagementSection({
         onConfirm={() => {
           setPendingAction(null);
           setBackendNotice(
-            'Persisting rider approval decisions with immutable audit logging requires Migration 0011 and the admin rider action endpoint.'
+            'Persisting rider approval decisions with immutable audit logging will activate once the admin rider review endpoint is connected.'
           );
         }}
         title={
@@ -324,7 +324,7 @@ export function AdminApplicationsSection({
     <div className="space-y-6">
       <div>
         <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-          Open Rider Registration Transition
+          Open Rider Registration
         </p>
         <h1 className="mt-1 text-2xl font-bold tracking-tight text-ink">
           Rider Applications &amp; Verification
@@ -334,8 +334,8 @@ export function AdminApplicationsSection({
         </p>
       </div>
 
-      <NoticeBanner tone="warning" title="Backend transition pending (Migration 0011)">
-        This verification queue replaces legacy invitation management in line with the open rider registration policy. Public application persistence and verification mutations require Migration 0011. Legacy database invitations ({legacyInvitationsCount}) remain preserved untouched in PostgreSQL.
+      <NoticeBanner tone="info" title="Admin verification API pending">
+        Public rider applications are already live on /rider under Migration 0011. This admin verification queue will load live applicants and enable verify/approve/reject actions once the admin rider review API is connected. Legacy database invitations ({legacyInvitationsCount}) remain preserved untouched in PostgreSQL.
       </NoticeBanner>
 
       <SurfaceCard padded={false}>
@@ -370,7 +370,7 @@ export function AdminApplicationsSection({
             setDecisionNotice(null);
           }}
           emptyTitle="No public rider applications in queue"
-          emptyDescription="Once Migration 0011 and the public rider application API are deployed, newly submitted okada rider applications will queue here for step-by-step verification."
+          emptyDescription="Newly submitted okada rider applications from /rider will queue here for step-by-step verification once the admin rider review API is connected."
         />
       </SurfaceCard>
 
@@ -385,7 +385,7 @@ export function AdminApplicationsSection({
               variant="outline-danger"
               onClick={() =>
                 setDecisionNotice(
-                  'Recording verification rejection requires Migration 0011 and the admin verification API.'
+                  'Recording verification rejection will activate once the admin rider review API is connected.'
                 )
               }
             >
@@ -395,7 +395,7 @@ export function AdminApplicationsSection({
               variant="accent"
               onClick={() =>
                 setDecisionNotice(
-                  'Marking an application verified requires Migration 0011 and the admin verification API.'
+                  'Marking an application verified will activate once the admin rider review API is connected.'
                 )
               }
             >

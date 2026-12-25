@@ -260,7 +260,7 @@ export function AdminSettingsSection({ onNavigate }: AdminSettingsSectionProps) 
     { label: 'Pilot Service Area', value: `${BRAND_CONFIG.pilotArea.city} (${BRAND_CONFIG.pilotArea.code})` },
     { label: 'Fare Negotiation Rule', value: 'Mutual agreement required · Maximum 1× counteroffer' },
     { label: 'Settlement Model', value: 'Offline cash settlement only · Zero wallets or commissions' },
-    { label: 'Rider Access Control', value: 'Open registration planned · Mandatory verification & admin approval' },
+    { label: 'Rider Access Control', value: 'Open registration live · Mandatory verification & admin approval' },
     { label: 'Audit Trail Policy', value: 'Append-only PostgreSQL admin_audit_logs (UPDATE/DELETE blocked)' },
   ];
 

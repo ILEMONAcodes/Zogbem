@@ -469,10 +469,31 @@ test('Static SQL: migrations enforce okada-only, directional pricing, mutual agr
     /ON public\.admin_audit_logs FOR (UPDATE|DELETE|ALL)\b/i
   );
 
-  // Zero fabricated landmarks, fares, or rider seed INSERT statements
+  // Zero fabricated landmarks, zones, or directional fare seed INSERT statements anywhere
   assert.doesNotMatch(
     sql,
-    /INSERT INTO public\.(landmarks|zones|directional_route_prices|directional_zone_prices|riders)\b/i
+    /INSERT INTO public\.(landmarks|zones|directional_route_prices|directional_zone_prices)\b/i
+  );
+
+  // INSERT INTO public.riders is permitted ONLY inside the authorized SECURITY DEFINER
+  // public.submit_rider_application() provisioning RPC (never as top-level seed SQL or
+  // direct table writes).
+  const submitRiderRpcPattern =
+    /CREATE OR REPLACE FUNCTION public\.submit_rider_application\([\s\S]*?\)\s*RETURNS TABLE \([\s\S]*?\)\s*LANGUAGE plpgsql\s+SECURITY DEFINER\s+SET search_path = ''\s+AS \$\$[\s\S]*?\$\$;/i;
+  const submitRiderRpcMatch = sql.match(submitRiderRpcPattern);
+  assert.ok(
+    submitRiderRpcMatch,
+    'Expected SECURITY DEFINER public.submit_rider_application() with empty search_path in Migration 0011'
+  );
+  assert.match(submitRiderRpcMatch[0], /app_private\.is_non_anonymous_authenticated\(\)/);
+  assert.match(submitRiderRpcMatch[0], /'pending_approval'::public\.rider_approval_status/);
+  assert.match(submitRiderRpcMatch[0], /ON CONFLICT \(id\) DO NOTHING/);
+
+  const sqlOutsideSubmitRiderRpc = sql.replace(submitRiderRpcPattern, '');
+  assert.doesNotMatch(
+    sqlOutsideSubmitRiderRpc,
+    /INSERT INTO public\.riders\b/i,
+    'Unexpected INSERT INTO public.riders found outside public.submit_rider_application()'
   );
 });
 

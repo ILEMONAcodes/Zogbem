@@ -59,14 +59,17 @@ test('UI Invariant: Customer discovery uses 01/05 through 05/05 progression and 
   assert.ok(fs.existsSync(path.join(ROOT, 'src/components/customer/CustomerProfileAndHelp.tsx')));
 });
 
-test('UI Invariant: R02 removes invitation code, preserves honest Migration 0011 pending state, and R04 uses live /api/auth/login', () => {
+test('UI Invariant: R02 removes invitation code, wires Migration 0011 open registration, and R04 uses live /api/auth/login', () => {
   const riderAuth = readSrc('components/rider/RiderAuthScreens.tsx');
   const riderShell = readSrc('components/shells/RiderShell.tsx');
 
-  // R02 must not ask for an invitation code or call legacy /api/auth/rider-register
+  // R02 must not ask for an invitation code and must wire Supabase email + Google auth + authenticated /api/auth/rider-register
   assert.doesNotMatch(riderAuth, /invitationCode|rider-invite-code/);
-  assert.doesNotMatch(riderAuth, /\/api\/auth\/rider-register/);
-  assert.match(riderAuth, /Migration 0011/);
+  assert.match(riderAuth, /getSupabaseBrowserClient/);
+  assert.match(riderAuth, /auth\.signUp/);
+  assert.match(riderAuth, /auth\.signInWithOAuth/);
+  assert.match(riderAuth, /\/auth\/callback/);
+  assert.match(riderAuth, /\/api\/auth\/rider-register/);
 
   // R04 live login endpoint preserved in RiderShell
   assert.match(riderShell, /\/api\/auth\/login/);
@@ -125,11 +128,24 @@ test('UI Invariant: Zero /admin links anywhere in Customer or Rider UI component
   }
 });
 
-test('DB Safeguard: Migrations remain strictly 0001-0010 (Migration 0011 not created during UI stage)', () => {
+test('DB Safeguard: Migrations match the approved 0001-0012 ordered sequence', () => {
+  const expectedMigrations = [
+    '0001_enums_and_extensions.sql',
+    '0002_core_identities_and_sessions.sql',
+    '0003_geography_and_fare_guidance.sql',
+    '0004_marketplace_and_governance.sql',
+    '0005_rls_and_security_policies.sql',
+    '0006_realtime_publications.sql',
+    '0007_customer_anonymous_auth_remediation.sql',
+    '0008_database_security_hardening.sql',
+    '0009_batch_1_5b_security_corrections.sql',
+    '0010_fix_customer_profile_rpc_ambiguity.sql',
+    '0011_open_rider_registration_and_verification.sql',
+    '0012_geographic_catalogue_and_zone_ward_links.sql',
+  ];
   const files = fs
     .readdirSync(path.join(ROOT, 'supabase', 'migrations'))
     .filter((f) => f.endsWith('.sql'))
     .sort();
-  assert.equal(files.length, 10, `Expected exactly 10 migrations (0001-0010), found ${files.length}`);
-  assert.equal(files[files.length - 1], '0010_fix_customer_profile_rpc_ambiguity.sql');
+  assert.deepEqual(files, expectedMigrations);
 });

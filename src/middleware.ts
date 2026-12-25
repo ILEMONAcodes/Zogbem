@@ -17,6 +17,20 @@ export async function middleware(request: NextRequest) {
     return response;
   }
 
+  const hasSupabaseCookie = request.cookies
+    .getAll()
+    .some((cookie) => cookie.name.startsWith('sb-'));
+  if (!hasSupabaseCookie) {
+    return response;
+  }
+
+  const forwardedProto = request.headers
+    .get('x-forwarded-proto')
+    ?.split(',')[0]
+    ?.trim();
+  const isHttps =
+    forwardedProto === 'https' || request.nextUrl.protocol === 'https:';
+
   const supabase = createServerClient(env.url, env.anonKey, {
     cookies: {
       getAll() {
@@ -32,14 +46,28 @@ export async function middleware(request: NextRequest) {
         response.headers.set('X-Content-Type-Options', 'nosniff');
         response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
         cookiesToSet.forEach(({ name, value, options }) => {
-          response.cookies.set(name, value, options);
+          response.cookies.set(
+            name,
+            value,
+            isHttps
+              ? {
+                  ...options,
+                  sameSite: 'none',
+                  secure: true,
+                }
+              : options
+          );
         });
       },
     },
   });
 
   // Trigger session refresh when a Supabase auth cookie exists
-  await supabase.auth.getUser();
+  try {
+    await supabase.auth.getUser();
+  } catch {
+    // Allow request to proceed; route-level auth guards enforce session validity authoritatively.
+  }
 
   return response;
 }

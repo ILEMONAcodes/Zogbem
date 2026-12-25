@@ -64,7 +64,28 @@ export async function POST(request: NextRequest) {
     .eq('id', authData.user.id)
     .maybeSingle<Pick<ProfileRecord, 'id' | 'role' | 'account_status' | 'full_name'>>();
 
-  if (profileError || !profile) {
+  if (profileError) {
+    await supabase.auth.signOut();
+    return NextResponse.json(
+      { error: 'Unable to verify account profile for this portal.' },
+      { status: 500 }
+    );
+  }
+
+  if (!profile) {
+    // Scoped rider-application exception: an authenticated non-anonymous applicant
+    // who has not yet submitted `submit_rider_application()` may continue to `/rider`
+    // to complete their application without gaining operational access.
+    if (body.portal === 'rider' && !Boolean(authData.user.is_anonymous)) {
+      return NextResponse.json({
+        authenticated: true,
+        needsApplicationCompletion: true,
+        profile: null,
+        email: authData.user.email ?? null,
+        emailVerified: Boolean(authData.user.email_confirmed_at),
+      });
+    }
+
     await supabase.auth.signOut();
     return NextResponse.json(
       { error: 'Account profile is not provisioned for this portal.' },
@@ -82,6 +103,7 @@ export async function POST(request: NextRequest) {
 
   return NextResponse.json({
     authenticated: true,
+    needsApplicationCompletion: false,
     profile: {
       id: profile.id,
       role: profile.role,

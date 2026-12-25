@@ -16,10 +16,26 @@ export async function GET() {
       );
     }
 
-    if (!context.isAuthenticated || !context.profile) {
+    if (!context.isAuthenticated) {
       return NextResponse.json({
         authenticated: false,
         dbConfigured: true,
+        canCompleteRiderApplication: false,
+        email: null,
+        emailVerified: false,
+        profile: null,
+        rider: null,
+      });
+    }
+
+    if (!context.profile) {
+      return NextResponse.json({
+        authenticated: true,
+        dbConfigured: true,
+        isAnonymous: context.isAnonymous,
+        canCompleteRiderApplication: !context.isAnonymous,
+        email: context.email,
+        emailVerified: context.emailVerified,
         profile: null,
         rider: null,
       });
@@ -28,6 +44,10 @@ export async function GET() {
     return NextResponse.json({
       authenticated: true,
       dbConfigured: true,
+      isAnonymous: context.isAnonymous,
+      canCompleteRiderApplication: false,
+      email: context.email,
+      emailVerified: context.emailVerified,
       profile: {
         id: context.profile.id,
         role: context.profile.role,
@@ -37,6 +57,13 @@ export async function GET() {
       rider: context.rider
         ? {
             approvalStatus: context.rider.approval_status,
+            verificationStatus: context.rider.verification_status,
+            contactVerificationChannel: context.rider.contact_verification_channel,
+            legacyVerificationReviewRequired:
+              context.rider.legacy_verification_review_required,
+            registrationSource: context.rider.registration_source,
+            applicationSubmittedAt: context.rider.application_submitted_at,
+            rejectionReason: context.rider.rejection_reason,
             pilotAreaCode: context.rider.pilot_area_code,
             vehicleType: context.rider.vehicle_type,
             isOnline: context.rider.is_online,

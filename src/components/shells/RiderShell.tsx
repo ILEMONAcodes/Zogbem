@@ -7,6 +7,7 @@ import { Clock, LayoutDashboard, User } from 'lucide-react';
 import { BrandWordmark } from '@/components/ui/BrandWordmark';
 import { BottomNavBar, type BottomNavItem } from '@/components/ui/BottomNavBar';
 import { Button } from '@/components/ui/Button';
+import { NoticeBanner } from '@/components/ui/NoticeBanner';
 import { StatusIndicator } from '@/components/ui/StatusIndicator';
 import { SurfaceCard } from '@/components/ui/SurfaceCard';
 import { RiderAuthScreens } from '@/components/rider/RiderAuthScreens';
@@ -25,19 +26,40 @@ import type {
   RiderRideStage,
   RiderTab,
 } from '@/components/rider/types';
-import type { AccountStatus, AppRole, RiderApprovalStatus } from '@/types/database';
+import { deriveRiderPortalAccessState } from '@/lib/rider/application';
+import type {
+  AccountStatus,
+  AppRole,
+  RiderApprovalStatus,
+  RiderContactVerificationChannel,
+  RiderVerificationStatus,
+} from '@/types/database';
 
 export interface RiderInitialState {
   dbConfigured: boolean;
   isAuthenticated: boolean;
+  isAnonymous?: boolean;
+  email?: string | null;
+  emailVerified?: boolean;
+  authFullName?: string | null;
   role: AppRole | null;
   accountStatus: AccountStatus | null;
   fullName: string | null;
   approvalStatus: RiderApprovalStatus | null;
+  verificationStatus?: RiderVerificationStatus | null;
+  contactVerificationChannel?: RiderContactVerificationChannel | null;
+  legacyVerificationReviewRequired?: boolean;
+  rejectionReason?: string | null;
+  pilotAreaCode?: string | null;
   plateNumber: string | null;
   bikeModel?: string | null;
   bikeColor?: string | null;
   isOnline: boolean;
+  activePilotAreas?: string[];
+  pilotAreaStatus?: 'unavailable' | 'single' | 'multiple';
+  autoSelectedPilotAreaCode?: string | null;
+  initialApplicationMode?: boolean;
+  authCallbackError?: string | null;
 }
 
 interface RiderShellProps {
@@ -71,7 +93,9 @@ export function RiderShell({
   initialRideHistory = [],
 }: RiderShellProps) {
   const router = useRouter();
-  const [authScreen, setAuthScreen] = useState<RiderAuthScreen>('R04');
+  const [authScreen, setAuthScreen] = useState<RiderAuthScreen>(
+    initialState.initialApplicationMode ? 'R02' : 'R04'
+  );
   const [activeTab, setActiveTab] = useState<RiderTab>('dashboard');
   const [activeRide, setActiveRide] = useState<RiderActiveRideView | null>(
     initialActiveRide
@@ -133,11 +157,19 @@ export function RiderShell({
     }
   }
 
-  const isRiderRole =
-    initialState.isAuthenticated &&
-    initialState.role === 'rider' &&
-    initialState.accountStatus === 'active';
-  const isApprovedRider = isRiderRole && initialState.approvalStatus === 'approved';
+  const accessState = deriveRiderPortalAccessState({
+    isAuthenticated: initialState.isAuthenticated,
+    isAnonymous: Boolean(initialState.isAnonymous),
+    role: initialState.role,
+    accountStatus: initialState.accountStatus,
+    approvalStatus: initialState.approvalStatus,
+  });
+
+  const isApprovedRider = accessState === 'approved_rider';
+  const activePilotAreas = initialState.activePilotAreas ?? [];
+  const pilotAreaStatus = initialState.pilotAreaStatus ?? 'unavailable';
+  const autoSelectedPilotAreaCode =
+    initialState.autoSelectedPilotAreaCode ?? null;
 
   const currentRideStage = activeRide
     ? rideStageOverride ?? deriveRiderRideStage(activeRide)
@@ -212,8 +244,8 @@ export function RiderShell({
       </header>
 
       <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6 sm:py-7 lg:px-8">
-        {/* Gate 1: Unauthenticated -> R04 Sign In or Corrected R02 Public Registration */}
-        {!initialState.isAuthenticated && (
+        {/* Gate 1: Unauthenticated -> R04 Sign In or R02 Public Registration */}
+        {accessState === 'unauthenticated' && (
           <RiderAuthScreens
             screen={authScreen}
             onSwitchScreen={(next) => {
@@ -224,22 +256,55 @@ export function RiderShell({
             busy={busy}
             feedback={feedback}
             onSignIn={handleLogin}
+            activePilotAreas={activePilotAreas}
+            pilotAreaStatus={pilotAreaStatus}
+            autoSelectedPilotAreaCode={autoSelectedPilotAreaCode}
+            authCallbackError={initialState.authCallbackError ?? null}
+            onAuthSessionReady={() => router.refresh()}
           />
         )}
 
-        {/* Gate 2: Authenticated wrong role */}
-        {initialState.isAuthenticated && !isRiderRole && (
+        {/* Gate 1b: Authenticated profile-less non-anonymous applicant -> R02 Application Completion */}
+        {accessState === 'applicant_needs_completion' && (
+          <RiderAuthScreens
+            screen="R02"
+            onSwitchScreen={() => {}}
+            dbConfigured={initialState.dbConfigured}
+            busy={busy}
+            feedback={feedback}
+            onSignIn={handleLogin}
+            isAuthenticatedApplicant
+            verifiedEmail={initialState.email ?? null}
+            emailVerified={Boolean(initialState.emailVerified)}
+            prefillFullName={initialState.authFullName ?? ''}
+            activePilotAreas={activePilotAreas}
+            pilotAreaStatus={pilotAreaStatus}
+            autoSelectedPilotAreaCode={autoSelectedPilotAreaCode}
+            authCallbackError={initialState.authCallbackError ?? null}
+            onApplicationSubmitted={() => router.refresh()}
+            onSignOut={handleSignOut}
+          />
+        )}
+
+        {/* Gate 2: Authenticated wrong role, anonymous guest, or inactive account */}
+        {accessState === 'incompatible_role' && (
           <div className="mx-auto max-w-xl">
             <SurfaceCard
               kicker="Access Control"
               title="Rider Portal Access Restricted"
-              description="Your signed-in account does not hold an active rider role."
+              description={
+                initialState.isAnonymous
+                  ? 'Guest customer sessions cannot apply as riders or access the rider portal.'
+                  : initialState.accountStatus && initialState.accountStatus !== 'active'
+                    ? 'Your account is not active and cannot access the rider portal.'
+                    : 'Your signed-in account belongs to a different ZOGBEM role and cannot be converted into a rider account.'
+              }
             >
               <div className="space-y-4">
                 <StatusIndicator
                   tone="danger"
-                  label="Role mismatch"
-                  detail="Sign out and log in with an approved rider account."
+                  label="Role or account ineligible"
+                  detail="Sign out and use a separate email or Google account to apply as a rider, or sign in with an existing rider account."
                 />
                 <Button variant="secondary" fullWidth onClick={handleSignOut} disabled={busy}>
                   Sign out
@@ -250,19 +315,40 @@ export function RiderShell({
         )}
 
         {/* Gate 3: Authenticated Rider awaiting verification / approval (Corrected R03) */}
-        {isRiderRole && !isApprovedRider && (
+        {accessState === 'rider_pending_review' && (
           <RiderApplicationStatus
             fullName={initialState.fullName}
             approvalStatus={initialState.approvalStatus}
+            verificationStatus={initialState.verificationStatus ?? null}
+            contactVerificationChannel={
+              initialState.contactVerificationChannel ?? null
+            }
+            legacyVerificationReviewRequired={Boolean(
+              initialState.legacyVerificationReviewRequired
+            )}
+            rejectionReason={initialState.rejectionReason ?? null}
+            pilotAreaCode={initialState.pilotAreaCode ?? null}
             plateNumber={initialState.plateNumber}
             busy={busy}
             onSignOut={handleSignOut}
+            onRefresh={() => router.refresh()}
           />
         )}
 
         {/* Gate 4: Server-Verified Approved Rider Workspace (R01, R05-R14) */}
         {isApprovedRider && (
           <>
+            {initialState.legacyVerificationReviewRequired && (
+              <div className="mb-5">
+                <NoticeBanner
+                  tone="info"
+                  title="Routine verification records update scheduled"
+                >
+                  Your approved rider access remains active. An administrator will complete a routine Migration 0011 verification review on your legacy rider record.
+                </NoticeBanner>
+              </div>
+            )}
+
             {activeTab === 'dashboard' &&
               (activeRide && currentRideStage ? (
                 currentRideStage === 'R05' ||

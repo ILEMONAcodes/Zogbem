@@ -5,6 +5,33 @@ export type RiderApprovalStatus =
   | 'approved'
   | 'rejected'
   | 'suspended';
+export type RiderRegistrationSource =
+  | 'public_self_registration'
+  | 'admin_invitation';
+export type RiderContactVerificationChannel =
+  | 'none'
+  | 'email'
+  | 'phone'
+  | 'google';
+export type RiderVerificationStatus =
+  | 'pending_review'
+  | 'verified'
+  | 'rejected';
+export type RiderHistoryActorType = 'rider' | 'admin' | 'system';
+export type RiderVerificationEventType =
+  | 'legacy_migrated'
+  | 'application_submitted'
+  | 'application_updated'
+  | 'contact_verified'
+  | 'identity_verified'
+  | 'eligibility_verified'
+  | 'verification_completed'
+  | 'verification_rejected'
+  | 'rider_approved'
+  | 'application_rejected'
+  | 'application_reopened'
+  | 'rider_suspended'
+  | 'rider_reinstated';
 export type InvitationStatus = 'pending' | 'redeemed' | 'revoked' | 'expired';
 export type RideRequestStatus =
   | 'draft'
@@ -63,7 +90,8 @@ export interface InvitationRecord {
 
 export interface RiderRecord {
   profile_id: string;
-  invitation_id: string;
+  invitation_id: string | null;
+  registration_source: RiderRegistrationSource;
   approval_status: RiderApprovalStatus;
   approved_by_admin_id: string | null;
   approved_at: string | null;
@@ -75,8 +103,37 @@ export interface RiderRecord {
   bike_color: string | null;
   is_online: boolean;
   last_seen_at: string | null;
+  contact_verification_channel: RiderContactVerificationChannel;
+  email_verified_at: string | null;
+  phone_verified_at: string | null;
+  contact_verified_at: string | null;
+  verification_status: RiderVerificationStatus;
+  identity_verified_at: string | null;
+  eligibility_verified_at: string | null;
+  verified_by_admin_id: string | null;
+  verified_at: string | null;
+  verification_notes: string | null;
+  application_submitted_at: string;
+  legacy_verification_review_required: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface RiderVerificationHistoryRecord {
+  id: string;
+  rider_profile_id: string;
+  event_type: RiderVerificationEventType;
+  actor_type: RiderHistoryActorType;
+  actor_user_id: string | null;
+  actor_role: AppRole | null;
+  previous_verification_status: RiderVerificationStatus | null;
+  new_verification_status: RiderVerificationStatus | null;
+  previous_approval_status: RiderApprovalStatus | null;
+  new_approval_status: RiderApprovalStatus | null;
+  reason: string | null;
+  notes: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
 }
 
 export interface CustomerRecord {
@@ -102,6 +159,71 @@ export interface ZoneRecord {
   created_by_admin_id: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface GeoDatasetRecord {
+  id: string;
+  dataset_key: string;
+  dataset_name: string;
+  dataset_version: string;
+  source_name: string;
+  source_url: string | null;
+  attribution: string;
+  license_or_disclaimer: string;
+  last_imported_by_admin_id: string | null;
+  last_imported_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GeoStateRecord {
+  id: string;
+  country_code: 'NG';
+  state_code: string;
+  name: string;
+  source_dataset_id: string | null;
+  source_identifier: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GeoLgaRecord {
+  id: string;
+  state_id: string;
+  lga_code: string;
+  name: string;
+  source_dataset_id: string | null;
+  source_identifier: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GeoWardRecord {
+  id: string;
+  lga_id: string;
+  ward_code: string;
+  name: string;
+  inec_ward_code: string | null;
+  boundary_geojson: Record<string, unknown>;
+  bbox_min_lng: number | null;
+  bbox_min_lat: number | null;
+  bbox_max_lng: number | null;
+  bbox_max_lat: number | null;
+  source_dataset_id: string | null;
+  source_identifier: string | null;
+  source_properties: Record<string, unknown>;
+  imported_by_admin_id: string;
+  imported_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ZoneWardLinkRecord {
+  zone_id: string;
+  ward_id: string;
+  is_primary: boolean;
+  created_by_admin_id: string;
+  created_at: string;
 }
 
 export interface LandmarkRecord {

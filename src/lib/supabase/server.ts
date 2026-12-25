@@ -1,6 +1,6 @@
 import { createServerClient } from '@supabase/ssr';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { getPublicSupabaseEnv } from '@/config/env';
 
 /**
@@ -13,7 +13,11 @@ export async function createSupabaseServerClient(): Promise<SupabaseClient | nul
     return null;
   }
 
-  const cookieStore = await cookies();
+  const [cookieStore, headerStore] = await Promise.all([cookies(), headers()]);
+  const forwardedProto = headerStore.get('x-forwarded-proto')?.split(',')[0]?.trim();
+  const originHeader = headerStore.get('origin') ?? '';
+  const isHttps =
+    forwardedProto === 'https' || originHeader.startsWith('https://');
 
   return createServerClient(env.url, env.anonKey, {
     cookies: {
@@ -23,7 +27,17 @@ export async function createSupabaseServerClient(): Promise<SupabaseClient | nul
       setAll(cookiesToSet) {
         try {
           cookiesToSet.forEach(({ name, value, options }) => {
-            cookieStore.set(name, value, options);
+            cookieStore.set(
+              name,
+              value,
+              isHttps
+                ? {
+                    ...options,
+                    sameSite: 'none',
+                    secure: true,
+                  }
+                : options
+            );
           });
         } catch {
           // Called from a Server Component where setting cookies is disallowed;

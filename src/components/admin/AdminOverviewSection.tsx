@@ -229,8 +229,8 @@ export function AdminOverviewSection({
             title="Rider Applications & Approvals"
           >
             <div className="space-y-4">
-              <NoticeBanner tone="warning" title="Migration 0011 transition planned">
-                Public rider registration and verification queue mutations will activate once Migration 0011 and the admin rider APIs are deployed.
+              <NoticeBanner tone="info" title="Admin rider review API pending">
+                Public rider registration is live on /rider under Migration 0011. Admin queue listing and approve/verify/reject actions will activate once the admin rider review API is connected.
               </NoticeBanner>
               <div className="grid grid-cols-1 gap-2">
                 <Button

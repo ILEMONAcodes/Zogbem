@@ -18,6 +18,8 @@ export interface ServerAuthContext {
   isAnonymous: boolean;
   userId: string | null;
   email: string | null;
+  emailVerified: boolean;
+  authFullName: string | null;
   profile: ProfileRecord | null;
   rider: RiderRecord | null;
   actor: AuthActor | null;
@@ -37,6 +39,8 @@ export async function getServerAuthContext(): Promise<ServerAuthContext> {
       isAnonymous: false,
       userId: null,
       email: null,
+      emailVerified: false,
+      authFullName: null,
       profile: null,
       rider: null,
       actor: null,
@@ -55,6 +59,8 @@ export async function getServerAuthContext(): Promise<ServerAuthContext> {
       isAnonymous: false,
       userId: null,
       email: null,
+      emailVerified: false,
+      authFullName: null,
       profile: null,
       rider: null,
       actor: null,
@@ -62,6 +68,14 @@ export async function getServerAuthContext(): Promise<ServerAuthContext> {
   }
 
   const isAnonymous = Boolean(user.is_anonymous);
+  const emailVerified = Boolean(user.email_confirmed_at);
+  const rawFullName =
+    typeof user.user_metadata?.full_name === 'string'
+      ? user.user_metadata.full_name.trim()
+      : typeof user.user_metadata?.name === 'string'
+        ? user.user_metadata.name.trim()
+        : '';
+  const authFullName = rawFullName.length > 0 ? rawFullName : null;
 
   const { data: profile } = await supabase
     .from('profiles')
@@ -76,6 +90,8 @@ export async function getServerAuthContext(): Promise<ServerAuthContext> {
       isAnonymous,
       userId: user.id,
       email: user.email ?? null,
+      emailVerified,
+      authFullName,
       profile: null,
       rider: null,
       actor: null,
@@ -106,6 +122,8 @@ export async function getServerAuthContext(): Promise<ServerAuthContext> {
     isAnonymous,
     userId: user.id,
     email: user.email ?? null,
+    emailVerified,
+    authFullName,
     profile,
     rider,
     actor,
