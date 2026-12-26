@@ -19,6 +19,7 @@ import { StatusTag } from '@/components/ui/StatusTag';
 import { SurfaceCard } from '@/components/ui/SurfaceCard';
 import type { AdminInitialCounts } from '@/components/shells/AdminShell';
 import {
+  formatAdminDateTime,
   formatAdminNaira,
   type AdminAuditRow,
   type AdminRideRow,
@@ -229,9 +230,48 @@ export function AdminOverviewSection({
             title="Rider Applications & Approvals"
           >
             <div className="space-y-4">
-              <NoticeBanner tone="info" title="Admin rider review API pending">
-                Public rider registration is live on /rider under Migration 0011. Admin queue listing and approve/verify/reject actions will activate once the admin rider review API is connected.
-              </NoticeBanner>
+              <div className="grid grid-cols-2 gap-2.5 text-sm">
+                <div className="rounded-xl border border-hairline bg-canvas px-3 py-2.5">
+                  <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+                    Pending Review
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-ink tabular-nums">
+                    {counts.pendingApplications}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-hairline bg-canvas px-3 py-2.5">
+                  <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+                    Ready to Approve
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-status-success tabular-nums">
+                    {counts.readyForApproval}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-hairline bg-canvas px-3 py-2.5">
+                  <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+                    Approved Riders
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-ink tabular-nums">
+                    {counts.approvedRiders}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-hairline bg-canvas px-3 py-2.5">
+                  <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+                    Legacy Review
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-status-warning tabular-nums">
+                    {counts.legacyReviewRequired}
+                  </p>
+                </div>
+              </div>
+              {counts.legacyReviewRequired > 0 && (
+                <NoticeBanner
+                  tone="warning"
+                  title={`${counts.legacyReviewRequired} legacy approved rider${counts.legacyReviewRequired === 1 ? '' : 's'} flagged for verification`}
+                >
+                  Open Rider Applications (A04) to complete manual verification checks for legacy riders without interrupting approved status.
+                </NoticeBanner>
+              )}
               <div className="grid grid-cols-1 gap-2">
                 <Button
                   variant="primary"
@@ -280,7 +320,9 @@ export function AdminOverviewSection({
                     <p className="font-semibold text-ink">{entry.action}</p>
                     <p className="mt-0.5 text-xs text-ink-muted">
                       {entry.targetTable} ·{' '}
-                      <span className="tabular-nums">{entry.createdAt}</span>
+                      <span className="tabular-nums">
+                        {formatAdminDateTime(entry.createdAt, '—', false)}
+                      </span>
                     </p>
                   </li>
                 ))}

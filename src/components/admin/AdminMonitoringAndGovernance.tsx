@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowRight,
   Download,
@@ -19,6 +19,7 @@ import { StatusTag } from '@/components/ui/StatusTag';
 import { SurfaceCard } from '@/components/ui/SurfaceCard';
 import { TimelineStepper } from '@/components/ui/TimelineStepper';
 import {
+  formatAdminDateTime,
   formatAdminNaira,
   type AdminAuditRow,
   type AdminRideRow,
@@ -326,21 +327,81 @@ export function AdminSettingsSection({ onNavigate }: AdminSettingsSectionProps) 
   );
 }
 
+function formatAuditTimestamp(iso: string): string {
+  return formatAdminDateTime(iso);
+}
+
 interface AdminAuditActivitySectionProps {
   auditCount: number;
   entries: AdminAuditRow[];
 }
 
 /**
- * A11 — Audit Activity (immutable history banner, diff drawer, CSV export).
+ * A11 — Audit Activity (live immutable history from GET /api/admin/audit-logs, diff drawer, CSV export).
  */
 export function AdminAuditActivitySection({
   auditCount,
-  entries,
+  entries: initialEntries,
 }: AdminAuditActivitySectionProps) {
+  const [entries, setEntries] = useState<AdminAuditRow[]>(initialEntries);
+  const [totalCount, setTotalCount] = useState<number>(auditCount);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<AdminAuditRow | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEntries(initialEntries);
+    setTotalCount(auditCount);
+  }, [initialEntries, auditCount]);
+
+  const fetchAuditLogs = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/admin/audit-logs?limit=100', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+      const text = await res.text();
+      let payload:
+        | { entries?: AdminAuditRow[]; totalCount?: number; error?: string }
+        | null = null;
+      if (text) {
+        try {
+          payload = JSON.parse(text) as {
+            entries?: AdminAuditRow[];
+            totalCount?: number;
+            error?: string;
+          };
+        } catch {
+          payload = null;
+        }
+      }
+      if (!res.ok || !payload || !Array.isArray(payload.entries)) {
+        setError(
+          payload?.error || `Unable to load audit activity (HTTP ${res.status}).`
+        );
+        return;
+      }
+      setEntries(payload.entries);
+      setTotalCount(
+        typeof payload.totalCount === 'number'
+          ? payload.totalCount
+          : payload.entries.length
+      );
+    } catch {
+      setError('Network error while loading administrative audit activity.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchAuditLogs();
+  }, [fetchAuditLogs]);
 
   const filtered = entries.filter((entry) => {
     const q = search.trim().toLowerCase();
@@ -348,7 +409,9 @@ export function AdminAuditActivitySection({
     return (
       entry.action.toLowerCase().includes(q) ||
       entry.targetTable.toLowerCase().includes(q) ||
-      entry.adminLabel.toLowerCase().includes(q)
+      entry.adminLabel.toLowerCase().includes(q) ||
+      (entry.reason ?? '').toLowerCase().includes(q) ||
+      (entry.targetId ?? '').toLowerCase().includes(q)
     );
   });
 
@@ -358,7 +421,15 @@ export function AdminAuditActivitySection({
       return;
     }
     setExportNotice(null);
-    const header = ['id', 'action', 'target_table', 'target_id', 'admin', 'created_at'];
+    const header = [
+      'id',
+      'action',
+      'target_table',
+      'target_id',
+      'admin',
+      'reason',
+      'created_at',
+    ];
     const lines = [
       header.join(','),
       ...filtered.map((row) =>
@@ -368,6 +439,7 @@ export function AdminAuditActivitySection({
           row.targetTable,
           row.targetId ?? '',
           row.adminLabel,
+          row.reason ?? '',
           row.createdAt,
         ]
           .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
@@ -413,7 +485,9 @@ export function AdminAuditActivitySection({
       header: 'Timestamp',
       align: 'right',
       render: (row) => (
-        <span className="text-xs text-ink-muted tabular-nums">{row.createdAt}</span>
+        <span className="text-xs text-ink-muted tabular-nums">
+          {formatAuditTimestamp(row.createdAt)}
+        </span>
       ),
     },
   ];
@@ -423,7 +497,7 @@ export function AdminAuditActivitySection({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-            Immutable Governance Trail ({auditCount} total)
+            Immutable Governance Trail ({totalCount} total)
           </p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-ink">
             Audit Activity
@@ -432,10 +506,23 @@ export function AdminAuditActivitySection({
             Inspect privileged administrative mutations and before/after state snapshots.
           </p>
         </div>
-        <Button variant="secondary" onClick={handleExportCsv}>
-          <Download className="h-4 w-4" aria-hidden="true" />
-          <span>Export view</span>
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            onClick={() => void fetchAuditLogs()}
+            disabled={loading}
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
+          </Button>
+          <Button variant="secondary" onClick={handleExportCsv}>
+            <Download className="h-4 w-4" aria-hidden="true" />
+            <span>Export view</span>
+          </Button>
+        </div>
       </div>
 
       <NoticeBanner tone="info" title="Immutable append-only history">
@@ -444,6 +531,12 @@ export function AdminAuditActivitySection({
           PostgreSQL triggers and RLS prohibit UPDATE and DELETE on <code className="font-mono text-xs">admin_audit_logs</code> for all roles.
         </span>
       </NoticeBanner>
+
+      {error && (
+        <NoticeBanner tone="danger" title="Could not load audit activity">
+          {error}
+        </NoticeBanner>
+      )}
 
       {exportNotice && (
         <NoticeBanner tone="warning" title="Nothing to export">
@@ -456,7 +549,7 @@ export function AdminAuditActivitySection({
           <FilterToolbar
             searchValue={search}
             onSearchChange={setSearch}
-            searchPlaceholder="Search action, table, or administrator..."
+            searchPlaceholder="Search action, table, reason, or administrator..."
           />
         </div>
         <DataTable
@@ -464,8 +557,12 @@ export function AdminAuditActivitySection({
           rows={filtered}
           rowKey={(row) => row.id}
           onRowClick={(row) => setSelected(row)}
-          emptyTitle="No audit activity records loaded"
-          emptyDescription="Privileged admin mutations recorded in PostgreSQL will stream into this filterable trail once admin list APIs are connected."
+          emptyTitle={loading ? 'Loading audit activity...' : 'No audit activity records found'}
+          emptyDescription={
+            search.trim()
+              ? 'No audit entries match your current search filter.'
+              : 'Privileged admin actions such as rider verifications, approvals, rejections, or zone updates will appear here automatically.'
+          }
         />
       </SurfaceCard>
 
@@ -481,6 +578,32 @@ export function AdminAuditActivitySection({
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
               <span>Immutable audit snapshot</span>
             </div>
+            <dl className="space-y-2 rounded-xl border border-hairline bg-canvas/50 p-3.5 text-xs">
+              <div className="flex justify-between gap-4">
+                <dt className="text-ink-muted">Administrator</dt>
+                <dd className="font-semibold text-ink">{selected.adminLabel}</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-ink-muted">Timestamp</dt>
+                <dd className="font-mono text-ink tabular-nums">
+                  {formatAuditTimestamp(selected.createdAt)}
+                </dd>
+              </div>
+              {selected.targetId && (
+                <div className="flex justify-between gap-4">
+                  <dt className="text-ink-muted">Target ID</dt>
+                  <dd className="font-mono text-ink break-all text-right">
+                    {selected.targetId}
+                  </dd>
+                </div>
+              )}
+              {selected.reason && (
+                <div className="flex justify-between gap-4">
+                  <dt className="text-ink-muted">Reason</dt>
+                  <dd className="text-ink text-right">{selected.reason}</dd>
+                </div>
+              )}
+            </dl>
             <div className="grid grid-cols-1 gap-3">
               <div className="rounded-xl border border-hairline bg-canvas/60 p-3.5">
                 <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">

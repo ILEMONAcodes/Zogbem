@@ -30,12 +30,10 @@ for (let i = 0; i < rawArgs.length; i += 1) {
   }
 }
 
-// Clear stale production build output before starting `next dev` so dev and prod
-// manifests/caches do not conflict on restart.
-const nextDir = path.resolve(process.cwd(), '.next');
-const prodBuildId = path.join(nextDir, 'BUILD_ID');
-if (fs.existsSync(prodBuildId)) {
-  fs.rmSync(nextDir, { recursive: true, force: true });
+// Clear stale dev cache before starting `next dev` (isolated from production `.next`).
+const nextDevDir = path.resolve(process.cwd(), '.next-dev');
+if (fs.existsSync(nextDevDir)) {
+  fs.rmSync(nextDevDir, { recursive: true, force: true });
 }
 
 const nextBin = path.resolve(

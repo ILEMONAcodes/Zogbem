@@ -46,10 +46,11 @@ import {
   type AdminGeoWardSummary,
   type GeoImportCommitCounts,
 } from '@/lib/admin/geography';
-import type {
-  AdminGeographyCatalogueState,
-  AdminLandmarkRow,
-  AdminZoneRow,
+import {
+  formatAdminDateTime,
+  type AdminGeographyCatalogueState,
+  type AdminLandmarkRow,
+  type AdminZoneRow,
 } from '@/components/admin/types';
 
 interface AdminLandmarksSectionProps {
@@ -301,16 +302,7 @@ const DEFAULT_EMPTY_CATALOGUE: AdminGeographyCatalogueState = {
 };
 
 function formatShortTimestamp(iso: string | null | undefined): string {
-  if (!iso) return '—';
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return '—';
-  return parsed.toLocaleString('en-NG', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatAdminDateTime(iso);
 }
 
 function slugifyZoneCode(input: string): string {

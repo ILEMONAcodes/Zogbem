@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/Button';
 import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer';
 import { StatusIndicator } from '@/components/ui/StatusIndicator';
 import { SurfaceCard } from '@/components/ui/SurfaceCard';
+import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { AdminSignInScreen } from '@/components/admin/AdminSignInScreen';
 import { AdminOverviewSection } from '@/components/admin/AdminOverviewSection';
 import {
@@ -40,7 +41,10 @@ import {
   AdminSettingsSection,
 } from '@/components/admin/AdminMonitoringAndGovernance';
 import type {
+  AdminAuditRow,
   AdminGeographyCatalogueState,
+  AdminRiderApplicationsListResponse,
+  AdminRiderDirectoryListResponse,
   AdminSectionId,
   AdminZoneRow,
 } from '@/components/admin/types';
@@ -53,6 +57,11 @@ export interface AdminInitialCounts {
   directionalRoutePrices: number;
   directionalZonePrices: number;
   adminAuditLogs: number;
+  pendingApplications: number;
+  readyForApproval: number;
+  legacyReviewRequired: number;
+  approvedRiders: number;
+  suspendedRiders: number;
 }
 
 export interface AdminInitialState {
@@ -64,6 +73,9 @@ export interface AdminInitialState {
   counts: AdminInitialCounts | null;
   zones?: AdminZoneRow[];
   geographyCatalogue?: AdminGeographyCatalogueState;
+  initialApplicationsQueue?: AdminRiderApplicationsListResponse | null;
+  initialRiderDirectory?: AdminRiderDirectoryListResponse | null;
+  auditLogs?: AdminAuditRow[];
 }
 
 interface AdminShellProps {
@@ -129,26 +141,94 @@ export function AdminShell({ initialState }: AdminShellProps) {
     setBusy(true);
     setErrorMessage(null);
     try {
+      const supabase = getSupabaseBrowserClient();
+      let verifyExistingSession = false;
+
+      if (supabase) {
+        const { data: authData, error: authError } =
+          await supabase.auth.signInWithPassword({
+            email: email.trim(),
+            password,
+          });
+
+        if (authError || !authData.user) {
+          setErrorMessage(
+            authError?.status === 0
+              ? 'Unable to reach Supabase authentication right now. Please try again.'
+              : 'Invalid credentials.'
+          );
+          return;
+        }
+        verifyExistingSession = true;
+      }
+
       const res = await fetch('/api/auth/login', {
         method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
+          Accept: 'application/json',
           'X-Requested-With': 'ZOGBEM',
         },
-        body: JSON.stringify({
-          email,
-          password,
-          portal: 'admin',
-        }),
+        body: JSON.stringify(
+          verifyExistingSession
+            ? {
+                verifyExistingSession: true,
+                portal: 'admin',
+              }
+            : {
+                email,
+                password,
+                portal: 'admin',
+              }
+        ),
       });
-      const data = await res.json();
+
+      const contentType = res.headers.get('content-type') ?? '';
+      const rawText = await res.text();
+      let data: { error?: string } | null = null;
+      if (rawText && contentType.includes('application/json')) {
+        try {
+          data = JSON.parse(rawText) as { error?: string };
+        } catch {
+          data = null;
+        }
+      }
+
       if (!res.ok) {
-        setErrorMessage(data.error || 'Administrator verification failed.');
+        if (verifyExistingSession && supabase) {
+          await supabase.auth.signOut().catch(() => undefined);
+        }
+        if (data?.error) {
+          setErrorMessage(data.error);
+          return;
+        }
+        setErrorMessage(
+          `Authentication server returned HTTP ${res.status}${res.statusText ? ` (${res.statusText})` : ''}. Please reload the page and try again.`
+        );
         return;
       }
+
+      if (!data) {
+        if (verifyExistingSession && supabase) {
+          await supabase.auth.signOut().catch(() => undefined);
+        }
+        setErrorMessage(
+          res.redirected
+            ? 'The preview session redirected the login request. Please reload /admin or reopen it from the preview panel.'
+            : `Unexpected non-JSON response (HTTP ${res.status}) from authentication server. Please reload and try again.`
+        );
+        return;
+      }
+
       router.refresh();
-    } catch {
-      setErrorMessage('Network error while contacting authentication server.');
+    } catch (err) {
+      const detail =
+        err instanceof Error && err.message ? ` (${err.message})` : '';
+      setErrorMessage(
+        `Network error while contacting authentication server${detail}. If you opened /admin in a separate tab, refresh or reopen it from the preview panel.`
+      );
     } finally {
       setBusy(false);
     }
@@ -157,10 +237,16 @@ export function AdminShell({ initialState }: AdminShellProps) {
   async function handleSignOut() {
     setBusy(true);
     try {
+      const supabase = getSupabaseBrowserClient();
+      if (supabase) {
+        await supabase.auth.signOut().catch(() => undefined);
+      }
       await fetch('/api/auth/logout', {
         method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
         headers: { 'X-Requested-With': 'ZOGBEM' },
-      });
+      }).catch(() => undefined);
       router.refresh();
     } finally {
       setBusy(false);
@@ -214,7 +300,7 @@ export function AdminShell({ initialState }: AdminShellProps) {
   }
 
   // Gate 3: Verified Active Administrator Console (A02-A11)
-  const counts = initialState.counts ?? {
+  const counts: AdminInitialCounts = initialState.counts ?? {
     zones: 0,
     landmarks: 0,
     invitations: 0,
@@ -222,6 +308,11 @@ export function AdminShell({ initialState }: AdminShellProps) {
     directionalRoutePrices: 0,
     directionalZonePrices: 0,
     adminAuditLogs: 0,
+    pendingApplications: 0,
+    readyForApproval: 0,
+    legacyReviewRequired: 0,
+    approvedRiders: 0,
+    suspendedRiders: 0,
   };
 
   const currentLabel =
@@ -251,7 +342,7 @@ export function AdminShell({ initialState }: AdminShellProps) {
                 type="button"
                 onClick={() => selectSection(id)}
                 aria-current={active ? 'page' : undefined}
-                className={`flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-brand-amber ${
+                className={`flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl px-3 text-left text-sm font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-brand-amber ${
                   inverted
                     ? active
                       ? 'bg-white/15 text-white font-semibold'
@@ -261,8 +352,23 @@ export function AdminShell({ initialState }: AdminShellProps) {
                       : 'text-ink-muted hover:bg-canvas hover:text-ink'
                 }`}
               >
-                <Icon className="h-4 w-4 shrink-0" aria-hidden={true} />
-                <span className="truncate">{label}</span>
+                <span className="flex min-w-0 items-center gap-3">
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden={true} />
+                  <span className="truncate">{label}</span>
+                </span>
+                {id === 'applications' && counts.pendingApplications > 0 && (
+                  <span
+                    className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                      inverted
+                        ? 'bg-brand-amber text-brand-navy'
+                        : active
+                          ? 'bg-white/20 text-white'
+                          : 'bg-brand-amber/20 text-brand-navy'
+                    }`}
+                  >
+                    {counts.pendingApplications}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -337,22 +443,24 @@ export function AdminShell({ initialState }: AdminShellProps) {
             <AdminOverviewSection
               counts={counts}
               recentRides={[]}
-              recentAudit={[]}
+              recentAudit={initialState.auditLogs ?? []}
               onNavigate={selectSection}
             />
           )}
 
           {section === 'riders' && (
             <AdminRiderManagementSection
+              initialDirectory={initialState.initialRiderDirectory ?? null}
               totalRidersCount={counts.riders}
-              riders={[]}
+              onDataMutated={() => router.refresh()}
             />
           )}
 
           {section === 'applications' && (
             <AdminApplicationsSection
-              applications={[]}
+              initialQueue={initialState.initialApplicationsQueue ?? null}
               legacyInvitationsCount={counts.invitations}
+              onDataMutated={() => router.refresh()}
             />
           )}
 
@@ -399,7 +507,7 @@ export function AdminShell({ initialState }: AdminShellProps) {
           {section === 'audit' && (
             <AdminAuditActivitySection
               auditCount={counts.adminAuditLogs}
-              entries={[]}
+              entries={initialState.auditLogs ?? []}
             />
           )}
 

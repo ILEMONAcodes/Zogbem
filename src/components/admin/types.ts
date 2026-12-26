@@ -1,8 +1,29 @@
 import type { RideRequestStatus, RiderApprovalStatus } from '@/types/database';
 import type { GeoJsonPolygon, ZoneWardAssociation } from '@/lib/admin/zones';
 import type { AdminGeographyCatalogueResponse } from '@/lib/admin/geography';
+import type {
+  AdminRiderApplicationDetail,
+  AdminRiderApplicationItem,
+  AdminRiderApplicationSummaryCounts,
+  AdminRiderApplicationsListResponse,
+  AdminRiderDirectoryListResponse,
+  AdminRiderDirectorySummaryCounts,
+  AdminRiderHistoryEntry,
+  RiderReviewAction,
+} from '@/lib/admin/rider-review-types';
 
 export type AdminGeographyCatalogueState = AdminGeographyCatalogueResponse;
+
+export type {
+  AdminRiderApplicationDetail,
+  AdminRiderApplicationItem,
+  AdminRiderApplicationSummaryCounts,
+  AdminRiderApplicationsListResponse,
+  AdminRiderDirectoryListResponse,
+  AdminRiderDirectorySummaryCounts,
+  AdminRiderHistoryEntry,
+  RiderReviewAction,
+};
 
 export type AdminSectionId =
   | 'overview'
@@ -16,30 +37,8 @@ export type AdminSectionId =
   | 'audit'
   | 'settings';
 
-export interface AdminRiderRow {
-  profileId: string;
-  fullName: string;
-  phoneMasked: string;
-  approvalStatus: RiderApprovalStatus;
-  plateNumber: string | null;
-  bikeModel: string | null;
-  isOnline: boolean;
-  createdAt: string;
-}
-
-export interface AdminApplicationRow {
-  id: string;
-  applicantName: string;
-  phoneMasked: string;
-  email: string;
-  verificationStage:
-    | 'contact_pending'
-    | 'eligibility_review'
-    | 'ready_for_approval'
-    | 'rejected';
-  plateNumber: string | null;
-  submittedAt: string;
-}
+export type AdminRiderRow = AdminRiderApplicationItem;
+export type AdminApplicationRow = AdminRiderApplicationItem;
 
 export interface AdminLandmarkRow {
   id: string;
@@ -116,4 +115,62 @@ export interface AdminAuditRow {
 
 export function formatAdminNaira(amount: number): string {
   return `₦${amount.toLocaleString('en-NG')}`;
+}
+
+const SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+const WAT_OFFSET_MS = 60 * 60 * 1000; // Africa/Lagos (UTC+1, no DST)
+
+/**
+ * Deterministic SSR-safe date formatter (Africa/Lagos, WAT) that avoids
+ * server/browser timezone and ICU locale hydration mismatches.
+ */
+export function formatAdminDate(
+  iso: string | null | undefined,
+  fallback = '—'
+): string {
+  if (!iso) return fallback;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  const wat = new Date(parsed.getTime() + WAT_OFFSET_MS);
+  const day = String(wat.getUTCDate()).padStart(2, '0');
+  const month = SHORT_MONTHS[wat.getUTCMonth()];
+  const year = wat.getUTCFullYear();
+  return `${day} ${month} ${year}`;
+}
+
+/**
+ * Deterministic SSR-safe date+time formatter (Africa/Lagos, WAT) that avoids
+ * server/browser timezone and ICU locale hydration mismatches.
+ */
+export function formatAdminDateTime(
+  iso: string | null | undefined,
+  fallback = '—',
+  includeYear = true
+): string {
+  if (!iso) return fallback;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  const wat = new Date(parsed.getTime() + WAT_OFFSET_MS);
+  const day = String(wat.getUTCDate()).padStart(2, '0');
+  const month = SHORT_MONTHS[wat.getUTCMonth()];
+  const year = wat.getUTCFullYear();
+  const hours = String(wat.getUTCHours()).padStart(2, '0');
+  const minutes = String(wat.getUTCMinutes()).padStart(2, '0');
+  return includeYear
+    ? `${day} ${month} ${year}, ${hours}:${minutes} WAT`
+    : `${day} ${month}, ${hours}:${minutes} WAT`;
 }

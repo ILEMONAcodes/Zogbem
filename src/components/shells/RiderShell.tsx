@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/Button';
 import { NoticeBanner } from '@/components/ui/NoticeBanner';
 import { StatusIndicator } from '@/components/ui/StatusIndicator';
 import { SurfaceCard } from '@/components/ui/SurfaceCard';
+import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { RiderAuthScreens } from '@/components/rider/RiderAuthScreens';
 import { RiderApplicationStatus } from '@/components/rider/RiderApplicationStatus';
 import { RiderDashboard } from '@/components/rider/RiderDashboard';
@@ -113,23 +114,72 @@ export function RiderShell({
     setBusy(true);
     setFeedback(null);
     try {
+      const supabase = getSupabaseBrowserClient();
+      let verifyExistingSession = false;
+
+      if (supabase) {
+        const { data: authData, error: authError } =
+          await supabase.auth.signInWithPassword({
+            email: email.trim(),
+            password,
+          });
+
+        if (authError || !authData.user) {
+          setFeedback({
+            tone: 'danger',
+            message:
+              authError?.status === 0
+                ? 'Unable to reach Supabase authentication right now. Please try again.'
+                : 'Invalid credentials.',
+          });
+          return;
+        }
+        verifyExistingSession = true;
+      }
+
       const res = await fetch('/api/auth/login', {
         method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
+          Accept: 'application/json',
           'X-Requested-With': 'ZOGBEM',
         },
-        body: JSON.stringify({
-          email,
-          password,
-          portal: 'rider',
-        }),
+        body: JSON.stringify(
+          verifyExistingSession
+            ? {
+                verifyExistingSession: true,
+                portal: 'rider',
+              }
+            : {
+                email,
+                password,
+                portal: 'rider',
+              }
+        ),
       });
-      const data = await res.json();
+
+      const contentType = res.headers.get('content-type') ?? '';
+      const rawText = await res.text();
+      let data: { error?: string } | null = null;
+      if (rawText && contentType.includes('application/json')) {
+        try {
+          data = JSON.parse(rawText) as { error?: string };
+        } catch {
+          data = null;
+        }
+      }
+
       if (!res.ok) {
+        if (verifyExistingSession && supabase) {
+          await supabase.auth.signOut().catch(() => undefined);
+        }
         setFeedback({
           tone: res.status === 503 ? 'warning' : 'danger',
-          message: data.error || 'Rider sign-in failed.',
+          message:
+            data?.error ||
+            `Authentication server returned HTTP ${res.status}. Please try again.`,
         });
         return;
       }
@@ -147,10 +197,16 @@ export function RiderShell({
   async function handleSignOut() {
     setBusy(true);
     try {
+      const supabase = getSupabaseBrowserClient();
+      if (supabase) {
+        await supabase.auth.signOut().catch(() => undefined);
+      }
       await fetch('/api/auth/logout', {
         method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
         headers: { 'X-Requested-With': 'ZOGBEM' },
-      });
+      }).catch(() => undefined);
       router.refresh();
     } finally {
       setBusy(false);

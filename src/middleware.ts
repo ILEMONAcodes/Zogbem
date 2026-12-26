@@ -17,6 +17,11 @@ export async function middleware(request: NextRequest) {
     return response;
   }
 
+  const pathname = request.nextUrl.pathname;
+  if (pathname === '/api/auth/login' || pathname === '/api/auth/logout') {
+    return response;
+  }
+
   const hasSupabaseCookie = request.cookies
     .getAll()
     .some((cookie) => cookie.name.startsWith('sb-'));
@@ -45,19 +50,25 @@ export async function middleware(request: NextRequest) {
         });
         response.headers.set('X-Content-Type-Options', 'nosniff');
         response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
-        cookiesToSet.forEach(({ name, value, options }) => {
-          response.cookies.set(
-            name,
-            value,
-            isHttps
-              ? {
-                  ...options,
-                  sameSite: 'none',
-                  secure: true,
-                }
-              : options
-          );
-        });
+        const totalCookieBytes = cookiesToSet.reduce(
+          (sum, c) => sum + c.name.length + c.value.length + 64,
+          0
+        );
+        if (totalCookieBytes <= 3072) {
+          cookiesToSet.forEach(({ name, value, options }) => {
+            response.cookies.set(
+              name,
+              value,
+              isHttps
+                ? {
+                    ...options,
+                    sameSite: 'none',
+                    secure: true,
+                  }
+                : options
+            );
+          });
+        }
       },
     },
   });

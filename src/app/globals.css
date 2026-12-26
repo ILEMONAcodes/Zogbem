@@ -27,6 +27,7 @@
 }
 
 :root {
+  --font-inter: 'Inter';
   --zogbem-navy: #0F2A43;
   --zogbem-amber: #F5A524;
   --zogbem-success: #1E9E5A;

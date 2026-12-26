@@ -1,73 +1,218 @@
 'use client';
 
-import { useState } from 'react';
-import { ShieldCheck, UserCheck } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
+  RefreshCw,
+  ShieldCheck,
+  UserCheck,
+} from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { FilterToolbar } from '@/components/ui/FilterToolbar';
 import { KpiMetricCard } from '@/components/ui/KpiMetricCard';
 import { NoticeBanner } from '@/components/ui/NoticeBanner';
 import { SegmentedToggle } from '@/components/ui/SegmentedToggle';
-import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer';
 import { StatusTag } from '@/components/ui/StatusTag';
 import { SurfaceCard } from '@/components/ui/SurfaceCard';
-import type { AdminApplicationRow, AdminRiderRow } from '@/components/admin/types';
+import { formatAdminDate } from '@/components/admin/types';
+import { RiderReviewDrawer } from '@/components/admin/RiderReviewDrawer';
+import {
+  formatContactChannelLabel,
+  formatReviewStageLabel,
+  isContactOwnershipVerified,
+  type AdminRiderApplicationDetail,
+  type AdminRiderApplicationItem,
+  type AdminRiderApplicationsListResponse,
+  type AdminRiderDirectoryListResponse,
+  type ApplicationQueueFilter,
+  type RiderDirectoryApprovalFilter,
+  type RiderDirectoryVerificationFilter,
+} from '@/lib/admin/rider-review-types';
 
-interface AdminRiderManagementProps {
-  totalRidersCount: number;
-  riders: AdminRiderRow[];
+function formatShortDate(iso: string | null): string {
+  return formatAdminDate(iso);
 }
 
-type RiderFilter = 'all' | 'pending_approval' | 'approved' | 'rejected' | 'suspended';
+function getReviewStageTone(
+  item: AdminRiderApplicationItem
+): 'success' | 'warning' | 'danger' | 'navy' | 'neutral' {
+  switch (item.reviewStage) {
+    case 'ready_for_approval':
+    case 'approved':
+      return 'success';
+    case 'ready_to_complete_verification':
+      return 'navy';
+    case 'rejected':
+    case 'suspended':
+      return 'danger';
+    default:
+      return 'warning';
+  }
+}
+
+interface AdminRiderManagementProps {
+  initialDirectory?: AdminRiderDirectoryListResponse | null;
+  totalRidersCount: number;
+  onDataMutated?: () => void;
+}
 
 /**
- * Corrected A03 — Rider Management & Approval (no mandatory invitation column).
+ * A03 — Live Rider Management & Directory connected to GET /api/admin/riders
+ * and Migration 0011's authoritative admin_review_rider_application() RPC.
  */
 export function AdminRiderManagementSection({
+  initialDirectory = null,
   totalRidersCount,
-  riders,
+  onDataMutated,
 }: AdminRiderManagementProps) {
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<RiderFilter>('all');
-  const [selected, setSelected] = useState<AdminRiderRow | null>(null);
-  const [pendingAction, setPendingAction] = useState<'approve' | 'reject' | null>(null);
-  const [backendNotice, setBackendNotice] = useState<string | null>(null);
+  const [approvalFilter, setApprovalFilter] =
+    useState<RiderDirectoryApprovalFilter>('all');
+  const [verificationFilter, setVerificationFilter] =
+    useState<RiderDirectoryVerificationFilter>('all');
+  const [pilotArea, setPilotArea] = useState('');
+  const [page, setPage] = useState(1);
 
-  const filtered = riders.filter((r) => {
-    if (filter !== 'all' && r.approvalStatus !== filter) return false;
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      r.fullName.toLowerCase().includes(q) ||
-      (r.plateNumber ?? '').toLowerCase().includes(q)
-    );
-  });
+  const [data, setData] = useState<AdminRiderDirectoryListResponse | null>(
+    initialDirectory
+  );
+  const [loading, setLoading] = useState(!initialDirectory);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
+  const [bannerMessage, setBannerMessage] = useState<string | null>(null);
 
-  const columns: DataTableColumn<AdminRiderRow>[] = [
+  const fetchRiders = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const params = new URLSearchParams();
+      params.set('approvalStatus', approvalFilter);
+      params.set('verificationStatus', verificationFilter);
+      if (pilotArea) params.set('pilotArea', pilotArea);
+      if (search.trim()) params.set('search', search.trim());
+      params.set('page', String(page));
+      params.set('pageSize', '20');
+
+      const res = await fetch(`/api/admin/riders?${params.toString()}`, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+      const text = await res.text();
+      let payload: (AdminRiderDirectoryListResponse & { error?: string }) | null = null;
+      if (text) {
+        try {
+          payload = JSON.parse(text) as AdminRiderDirectoryListResponse & {
+            error?: string;
+          };
+        } catch {
+          payload = null;
+        }
+      }
+      if (!res.ok || !payload || !Array.isArray(payload.riders)) {
+        setError(
+          payload?.error ||
+            `Unable to load rider directory (HTTP ${res.status}).`
+        );
+        return;
+      }
+      setData(payload);
+    } catch {
+      setError('Network error while loading the live rider directory.');
+    } finally {
+      setLoading(false);
+    }
+  }, [approvalFilter, verificationFilter, pilotArea, search, page]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void fetchRiders();
+    }, search.trim().length > 0 ? 220 : 0);
+    return () => clearTimeout(timer);
+  }, [fetchRiders, search]);
+
+  const summary = data?.summary ?? {
+    totalRiders: totalRidersCount,
+    pendingApproval: 0,
+    approved: 0,
+    rejected: 0,
+    suspended: 0,
+    verified: 0,
+    legacyReview: 0,
+  };
+  const riders = data?.riders ?? [];
+  const pagination = data?.pagination ?? {
+    page: 1,
+    pageSize: 20,
+    total: 0,
+    totalPages: 1,
+  };
+  const pilotAreas = data?.pilotAreas ?? [];
+
+  const columns: DataTableColumn<AdminRiderApplicationItem>[] = [
     {
-      key: 'name',
+      key: 'rider',
       header: 'Rider',
       render: (row) => (
         <div>
           <p className="font-semibold text-ink">{row.fullName}</p>
-          <p className="text-xs text-ink-muted tabular-nums">{row.phoneMasked}</p>
+          <p className="text-xs text-ink-muted">
+            {row.email ?? 'No Auth email'}
+            {row.phone ? ` · ${row.phone}` : ''}
+          </p>
         </div>
       ),
     },
     {
       key: 'bike',
-      header: 'Okada',
+      header: 'Motorcycle',
       render: (row) => (
-        <span className="font-mono text-xs text-ink">
-          {row.plateNumber ?? 'Pending'}
-          {row.bikeModel ? ` · ${row.bikeModel}` : ''}
-        </span>
+        <div>
+          <p className="font-mono text-xs font-semibold text-ink">
+            {row.plateNumber ?? 'Pending'}
+          </p>
+          <p className="text-xs text-ink-muted">
+            {row.bikeModel ?? 'Model not supplied'}
+            {row.bikeColor ? ` · ${row.bikeColor}` : ''}
+          </p>
+        </div>
       ),
     },
     {
-      key: 'status',
-      header: 'Approval Status',
+      key: 'pilotArea',
+      header: 'Pilot Area',
+      render: (row) => (
+        <span className="font-mono text-xs text-ink">{row.pilotAreaCode}</span>
+      ),
+    },
+    {
+      key: 'verification',
+      header: 'Verification',
+      render: (row) => (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <StatusTag
+            tone={
+              row.verificationStatus === 'verified'
+                ? 'success'
+                : row.verificationStatus === 'pending_review'
+                  ? 'warning'
+                  : 'danger'
+            }
+          >
+            {row.verificationStatus.replace(/_/g, ' ')}
+          </StatusTag>
+          {row.legacyVerificationReviewRequired && (
+            <StatusTag tone="warning">Legacy review</StatusTag>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'approval',
+      header: 'Approval',
       render: (row) => (
         <StatusTag
           tone={
@@ -78,357 +223,658 @@ export function AdminRiderManagementSection({
                 : 'danger'
           }
         >
-          {row.approvalStatus.replace('_', ' ')}
+          {row.approvalStatus.replace(/_/g, ' ')}
         </StatusTag>
       ),
     },
     {
-      key: 'availability',
-      header: 'Mode',
+      key: 'online',
+      header: 'Availability',
       render: (row) => (
         <StatusTag tone={row.isOnline ? 'success' : 'neutral'}>
-          {row.isOnline ? 'Free' : 'Busy'}
+          {row.isOnline ? 'Online' : 'Offline'}
         </StatusTag>
+      ),
+    },
+    {
+      key: 'approvedAt',
+      header: 'Approved Date',
+      align: 'right',
+      render: (row) => (
+        <span className="text-xs text-ink-muted tabular-nums">
+          {formatShortDate(row.approvedAt)}
+        </span>
       ),
     },
   ];
 
+  function handleMutationComplete(
+    _updated: AdminRiderApplicationDetail,
+    message: string
+  ) {
+    setBannerMessage(message);
+    void fetchRiders();
+    onDataMutated?.();
+  }
+
   return (
     <div className="space-y-6">
-      <div>
-        <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-          Rider Directory
-        </p>
-        <h1 className="mt-1 text-2xl font-bold tracking-tight text-ink">
-          Rider Management &amp; Approval
-        </h1>
-        <p className="mt-1 text-sm text-ink-muted">
-          Review registered okada riders, inspect verification eligibility, and control operational approval.
-        </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+            Rider Directory
+          </p>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-ink">
+            Rider Management &amp; Approval
+          </h1>
+          <p className="mt-1 text-sm text-ink-muted">
+            Inspect live okada rider records, verify legacy accounts, and manage suspension or reinstatement through Migration 0011.
+          </p>
+        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => void fetchRiders()}
+          disabled={loading}
+        >
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
+            aria-hidden="true"
+          />
+          <span>Refresh directory</span>
+        </Button>
       </div>
 
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <KpiMetricCard
           label="Total Riders"
-          value={totalRidersCount}
-          detail="Live DB count"
+          value={summary.totalRiders}
+          detail={`${summary.verified} fully verified`}
           icon={<UserCheck className="h-4 w-4 text-brand-navy" aria-hidden="true" />}
         />
         <KpiMetricCard
-          label="Awaiting Approval"
-          value={riders.filter((r) => r.approvalStatus === 'pending_approval').length}
+          label="Pending Approval"
+          value={summary.pendingApproval}
+          detail="Awaiting review or approval"
           tone="warning"
         />
         <KpiMetricCard
           label="Approved"
-          value={riders.filter((r) => r.approvalStatus === 'approved').length}
+          value={summary.approved}
+          detail={
+            summary.legacyReview > 0
+              ? `${summary.legacyReview} legacy review flagged`
+              : 'Operationally eligible'
+          }
           tone="success"
         />
         <KpiMetricCard
-          label="Not Approved / Suspended"
-          value={
-            riders.filter(
-              (r) => r.approvalStatus === 'rejected' || r.approvalStatus === 'suspended'
-            ).length
-          }
+          label="Suspended / Rejected"
+          value={summary.suspended + summary.rejected}
+          detail={`${summary.suspended} suspended · ${summary.rejected} rejected`}
           tone="danger"
         />
       </div>
 
+      {bannerMessage && (
+        <NoticeBanner tone="success" title="Rider record updated">
+          {bannerMessage}
+        </NoticeBanner>
+      )}
+
+      {error && (
+        <NoticeBanner
+          tone="danger"
+          title="Could not load rider directory"
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void fetchRiders()}>
+              Retry
+            </Button>
+          }
+        >
+          {error}
+        </NoticeBanner>
+      )}
+
       <SurfaceCard padded={false}>
-        <div className="border-b border-hairline p-4 sm:p-5">
+        <div className="space-y-3 border-b border-hairline p-4 sm:p-5">
           <FilterToolbar
             searchValue={search}
-            onSearchChange={setSearch}
-            searchPlaceholder="Search by rider name or plate..."
+            onSearchChange={(val) => {
+              setSearch(val);
+              setPage(1);
+            }}
+            searchPlaceholder="Search by rider name, email, phone, or plate..."
             filters={
-              <SegmentedToggle<RiderFilter>
+              <SegmentedToggle<RiderDirectoryApprovalFilter>
                 ariaLabel="Filter riders by approval status"
                 size="sm"
-                value={filter}
-                onChange={setFilter}
+                value={approvalFilter}
+                onChange={(val) => {
+                  setApprovalFilter(val);
+                  setPage(1);
+                }}
                 options={[
                   { value: 'all', label: 'All' },
-                  { value: 'pending_approval', label: 'Awaiting' },
+                  { value: 'pending_approval', label: 'Pending' },
                   { value: 'approved', label: 'Approved' },
-                  { value: 'rejected', label: 'Not approved' },
+                  { value: 'rejected', label: 'Rejected' },
+                  { value: 'suspended', label: 'Suspended' },
                 ]}
               />
             }
           />
+
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <label className="flex items-center gap-2 text-ink-muted">
+              <span className="font-semibold text-ink">Verification:</span>
+              <select
+                aria-label="Filter by verification status"
+                value={verificationFilter}
+                onChange={(e) => {
+                  setVerificationFilter(
+                    e.target.value as RiderDirectoryVerificationFilter
+                  );
+                  setPage(1);
+                }}
+                className="min-h-[36px] rounded-lg border border-hairline bg-surface px-2.5 text-xs text-ink"
+              >
+                <option value="all">All statuses</option>
+                <option value="pending_review">Pending review</option>
+                <option value="verified">Verified</option>
+                <option value="rejected">Rejected</option>
+              </select>
+            </label>
+
+            <label className="flex items-center gap-2 text-ink-muted">
+              <span className="font-semibold text-ink">Pilot area:</span>
+              <select
+                aria-label="Filter riders by pilot area"
+                value={pilotArea}
+                onChange={(e) => {
+                  setPilotArea(e.target.value);
+                  setPage(1);
+                }}
+                className="min-h-[36px] rounded-lg border border-hairline bg-surface px-2.5 text-xs text-ink"
+              >
+                <option value="">All pilot areas</option>
+                {pilotAreas.map((area) => (
+                  <option key={area} value={area}>
+                    {area}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <span className="ml-auto text-ink-muted tabular-nums">
+              {loading ? 'Loading...' : `${pagination.total} matching rider(s)`}
+            </span>
+          </div>
         </div>
 
         <DataTable
           columns={columns}
-          rows={filtered}
+          rows={riders}
           rowKey={(row) => row.profileId}
           onRowClick={(row) => {
-            setSelected(row);
-            setBackendNotice(null);
+            setBannerMessage(null);
+            setSelectedProfileId(row.profileId);
           }}
-          emptyTitle="No rider records loaded"
-          emptyDescription="Live rider directory queries and approve/reject mutations will connect here once the admin rider management API is wired to Migration 0011."
+          emptyTitle={loading ? 'Loading rider directory...' : 'No riders match these filters'}
+          emptyDescription={
+            loading
+              ? 'Querying live PostgreSQL rider records under administrator RLS.'
+              : 'Adjust the approval status, verification status, pilot area, or search query, or wait for applicants to register on /rider.'
+          }
         />
-      </SurfaceCard>
 
-      <SlideOverDrawer
-        open={Boolean(selected)}
-        onClose={() => setSelected(null)}
-        title={selected?.fullName ?? 'Rider Review'}
-        subtitle="Operational approval review · No invitation code required"
-        footer={
-          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-            <Button
-              variant="outline-danger"
-              onClick={() => setPendingAction('reject')}
-            >
-              Reject / Suspend
-            </Button>
-            <Button
-              variant="success"
-              onClick={() => setPendingAction('approve')}
-            >
-              Approve rider
-            </Button>
-          </div>
-        }
-      >
-        {selected && (
-          <div className="space-y-4">
-            <dl className="space-y-2.5 text-sm">
-              <div className="flex justify-between gap-4 border-b border-hairline pb-2.5">
-                <dt className="text-ink-muted">Approval status</dt>
-                <dd className="font-semibold text-ink">
-                  {selected.approvalStatus.replace('_', ' ')}
-                </dd>
-              </div>
-              <div className="flex justify-between gap-4 border-b border-hairline pb-2.5">
-                <dt className="text-ink-muted">Masked contact</dt>
-                <dd className="tabular-nums">{selected.phoneMasked}</dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-ink-muted">Okada plate</dt>
-                <dd className="font-mono">{selected.plateNumber ?? 'Pending'}</dd>
-              </div>
-            </dl>
-            {backendNotice && (
-              <NoticeBanner tone="warning" title="Admin approval API pending">
-                {backendNotice}
-              </NoticeBanner>
-            )}
+        {pagination.totalPages > 1 && (
+          <div className="flex items-center justify-between border-t border-hairline px-4 py-3 text-xs text-ink-muted sm:px-5">
+            <span className="tabular-nums">
+              Page {pagination.page} of {pagination.totalPages} ({pagination.total} total)
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={pagination.page <= 1 || loading}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Previous</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={pagination.page >= pagination.totalPages || loading}
+                onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+              >
+                <span>Next</span>
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </div>
           </div>
         )}
-      </SlideOverDrawer>
+      </SurfaceCard>
 
-      <ConfirmDialog
-        open={Boolean(pendingAction)}
-        onClose={() => setPendingAction(null)}
-        onConfirm={() => {
-          setPendingAction(null);
-          setBackendNotice(
-            'Persisting rider approval decisions with immutable audit logging will activate once the admin rider review endpoint is connected.'
-          );
-        }}
-        title={
-          pendingAction === 'approve'
-            ? 'Approve this okada rider?'
-            : 'Reject or suspend this rider?'
-        }
-        description="Every administrative approval decision is recorded in the append-only admin_audit_logs table."
-        confirmLabel={pendingAction === 'approve' ? 'Confirm approval' : 'Confirm rejection'}
-        confirmVariant={pendingAction === 'approve' ? 'success' : 'danger'}
+      <RiderReviewDrawer
+        profileId={selectedProfileId}
+        onClose={() => setSelectedProfileId(null)}
+        onReviewCompleted={handleMutationComplete}
       />
     </div>
   );
 }
 
 interface AdminApplicationsSectionProps {
-  applications: AdminApplicationRow[];
+  initialQueue?: AdminRiderApplicationsListResponse | null;
   legacyInvitationsCount: number;
+  onDataMutated?: () => void;
 }
 
-type ApplicationStageFilter =
-  | 'all'
-  | 'contact_pending'
-  | 'eligibility_review'
-  | 'ready_for_approval';
+const APPLICATION_FILTER_TABS: {
+  value: ApplicationQueueFilter;
+  label: string;
+  countKey: keyof AdminRiderApplicationsListResponse['summary'];
+}[] = [
+  { value: 'all', label: 'All applications', countKey: 'totalInQueue' },
+  { value: 'contact_pending', label: 'Contact pending', countKey: 'contactPending' },
+  { value: 'identity_pending', label: 'Identity review', countKey: 'identityPending' },
+  {
+    value: 'eligibility_pending',
+    label: 'Eligibility review',
+    countKey: 'eligibilityPending',
+  },
+  {
+    value: 'ready_for_approval',
+    label: 'Ready for approval',
+    countKey: 'readyForApproval',
+  },
+  { value: 'rejected', label: 'Rejected', countKey: 'rejected' },
+  { value: 'legacy_review', label: 'Legacy review', countKey: 'legacyReview' },
+];
 
 /**
- * Corrected A04 — Rider Applications & Verification (replaces legacy Invitation Management).
- * Separates applicant verification from final operational approval.
+ * A04 — Live Rider Applications & Verification Queue connected to
+ * GET /api/admin/rider-applications and Migration 0011's authoritative RPC.
  */
 export function AdminApplicationsSection({
-  applications,
+  initialQueue = null,
   legacyInvitationsCount,
+  onDataMutated,
 }: AdminApplicationsSectionProps) {
   const [search, setSearch] = useState('');
-  const [stageFilter, setStageFilter] = useState<ApplicationStageFilter>('all');
-  const [selected, setSelected] = useState<AdminApplicationRow | null>(null);
-  const [decisionNotice, setDecisionNotice] = useState<string | null>(null);
+  const [filter, setFilter] = useState<ApplicationQueueFilter>('all');
+  const [pilotArea, setPilotArea] = useState('');
+  const [page, setPage] = useState(1);
 
-  const filtered = applications.filter((a) => {
-    if (stageFilter !== 'all' && a.verificationStage !== stageFilter) return false;
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      a.applicantName.toLowerCase().includes(q) ||
-      a.email.toLowerCase().includes(q) ||
-      (a.plateNumber ?? '').toLowerCase().includes(q)
-    );
-  });
+  const [data, setData] = useState<AdminRiderApplicationsListResponse | null>(
+    initialQueue
+  );
+  const [loading, setLoading] = useState(!initialQueue);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
+  const [bannerMessage, setBannerMessage] = useState<string | null>(null);
 
-  const columns: DataTableColumn<AdminApplicationRow>[] = [
+  const fetchApplications = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const params = new URLSearchParams();
+      params.set('filter', filter);
+      if (pilotArea) params.set('pilotArea', pilotArea);
+      if (search.trim()) params.set('search', search.trim());
+      params.set('page', String(page));
+      params.set('pageSize', '20');
+
+      const res = await fetch(
+        `/api/admin/rider-applications?${params.toString()}`,
+        {
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+        }
+      );
+      const text = await res.text();
+      let payload:
+        | (AdminRiderApplicationsListResponse & { error?: string })
+        | null = null;
+      if (text) {
+        try {
+          payload = JSON.parse(text) as AdminRiderApplicationsListResponse & {
+            error?: string;
+          };
+        } catch {
+          payload = null;
+        }
+      }
+      if (!res.ok || !payload || !Array.isArray(payload.applications)) {
+        setError(
+          payload?.error ||
+            `Unable to load rider applications (HTTP ${res.status}).`
+        );
+        return;
+      }
+      setData(payload);
+    } catch {
+      setError('Network error while loading rider applications.');
+    } finally {
+      setLoading(false);
+    }
+  }, [filter, pilotArea, search, page]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void fetchApplications();
+    }, search.trim().length > 0 ? 220 : 0);
+    return () => clearTimeout(timer);
+  }, [fetchApplications, search]);
+
+  const summary = data?.summary ?? {
+    totalInQueue: 0,
+    contactPending: 0,
+    identityPending: 0,
+    eligibilityPending: 0,
+    readyForApproval: 0,
+    rejected: 0,
+    legacyReview: 0,
+  };
+  const applications = data?.applications ?? [];
+  const pagination = data?.pagination ?? {
+    page: 1,
+    pageSize: 20,
+    total: 0,
+    totalPages: 1,
+  };
+  const pilotAreas = data?.pilotAreas ?? [];
+
+  const columns: DataTableColumn<AdminRiderApplicationItem>[] = [
     {
       key: 'applicant',
-      header: 'Applicant',
+      header: 'Rider',
       render: (row) => (
         <div>
-          <p className="font-semibold text-ink">{row.applicantName}</p>
-          <p className="text-xs text-ink-muted">{row.email}</p>
+          <p className="font-semibold text-ink">{row.fullName}</p>
+          <p className="text-xs text-ink-muted">
+            {row.email ?? 'No Auth email'}
+            {row.phone ? ` · ${row.phone}` : ''}
+          </p>
         </div>
       ),
     },
     {
-      key: 'phone',
-      header: 'Contact',
-      render: (row) => <span className="tabular-nums text-xs">{row.phoneMasked}</span>,
-    },
-    {
-      key: 'stage',
-      header: 'Verification Stage',
+      key: 'contact',
+      header: 'Contact Verification',
       render: (row) => (
-        <StatusTag
-          tone={
-            row.verificationStage === 'ready_for_approval'
-              ? 'success'
-              : row.verificationStage === 'rejected'
-                ? 'danger'
-                : 'warning'
-          }
-        >
-          {row.verificationStage.replace(/_/g, ' ')}
+        <StatusTag tone={isContactOwnershipVerified(row) ? 'success' : 'warning'}>
+          {formatContactChannelLabel(row.contactVerificationChannel)}
         </StatusTag>
       ),
     },
     {
+      key: 'pilotArea',
+      header: 'Pilot Area',
+      render: (row) => (
+        <span className="font-mono text-xs text-ink">{row.pilotAreaCode}</span>
+      ),
+    },
+    {
+      key: 'bike',
+      header: 'Motorcycle',
+      render: (row) => (
+        <div>
+          <p className="font-mono text-xs font-semibold text-ink">
+            {row.plateNumber ?? 'Not supplied'}
+          </p>
+          <p className="text-xs text-ink-muted">
+            {row.bikeModel ?? 'Model pending'}
+          </p>
+        </div>
+      ),
+    },
+    {
       key: 'submitted',
-      header: 'Submitted',
+      header: 'Applied',
+      render: (row) => (
+        <span className="text-xs text-ink-muted tabular-nums">
+          {formatShortDate(row.applicationSubmittedAt)}
+        </span>
+      ),
+    },
+    {
+      key: 'stage',
+      header: 'Review Stage',
       align: 'right',
       render: (row) => (
-        <span className="text-xs text-ink-muted tabular-nums">{row.submittedAt}</span>
+        <div className="flex flex-wrap justify-end gap-1.5">
+          <StatusTag tone={getReviewStageTone(row)}>
+            {formatReviewStageLabel(row.reviewStage)}
+          </StatusTag>
+          {row.legacyVerificationReviewRequired && (
+            <StatusTag tone="warning">Legacy</StatusTag>
+          )}
+        </div>
       ),
     },
   ];
 
+  function handleMutationComplete(
+    _updated: AdminRiderApplicationDetail,
+    message: string
+  ) {
+    setBannerMessage(message);
+    void fetchApplications();
+    onDataMutated?.();
+  }
+
   return (
     <div className="space-y-6">
-      <div>
-        <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-          Open Rider Registration
-        </p>
-        <h1 className="mt-1 text-2xl font-bold tracking-tight text-ink">
-          Rider Applications &amp; Verification
-        </h1>
-        <p className="mt-1 text-sm text-ink-muted">
-          Verify contact details, rider identity, and okada operating eligibility for public applicants before granting operational approval.
-        </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+            Open Rider Registration · Migration 0011
+          </p>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-ink">
+            Rider Applications &amp; Verification
+          </h1>
+          <p className="mt-1 text-sm text-ink-muted">
+            Verify Auth contact ownership, complete manual identity and motorcycle eligibility checks, and explicitly approve verified okada riders.
+          </p>
+        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => void fetchApplications()}
+          disabled={loading}
+        >
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
+            aria-hidden="true"
+          />
+          <span>Refresh queue</span>
+        </Button>
       </div>
 
-      <NoticeBanner tone="info" title="Admin verification API pending">
-        Public rider applications are already live on /rider under Migration 0011. This admin verification queue will load live applicants and enable verify/approve/reject actions once the admin rider review API is connected. Legacy database invitations ({legacyInvitationsCount}) remain preserved untouched in PostgreSQL.
-      </NoticeBanner>
+      {/* Summary KPI strip */}
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+        <KpiMetricCard
+          label="Applications in Queue"
+          value={summary.totalInQueue}
+          detail="Live PostgreSQL queue"
+          icon={<ShieldCheck className="h-4 w-4 text-brand-navy" aria-hidden="true" />}
+        />
+        <KpiMetricCard
+          label="Ready for Approval"
+          value={summary.readyForApproval}
+          detail="Fully verified, awaiting approval"
+          tone="success"
+        />
+        <KpiMetricCard
+          label="Manual Checks Pending"
+          value={summary.identityPending + summary.eligibilityPending}
+          detail={`${summary.identityPending} identity · ${summary.eligibilityPending} eligibility`}
+          tone="warning"
+        />
+        <KpiMetricCard
+          label="Legacy Reviews"
+          value={summary.legacyReview}
+          detail={`${legacyInvitationsCount} legacy invitation record(s) archived`}
+          icon={
+            <AlertTriangle className="h-4 w-4 text-status-warning" aria-hidden="true" />
+          }
+          tone={summary.legacyReview > 0 ? 'warning' : undefined}
+        />
+      </div>
+
+      {bannerMessage && (
+        <NoticeBanner tone="success" title="Verification queue updated">
+          {bannerMessage}
+        </NoticeBanner>
+      )}
+
+      {error && (
+        <NoticeBanner
+          tone="danger"
+          title="Could not load rider applications"
+          action={
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void fetchApplications()}
+            >
+              Retry
+            </Button>
+          }
+        >
+          {error}
+        </NoticeBanner>
+      )}
 
       <SurfaceCard padded={false}>
-        <div className="border-b border-hairline p-4 sm:p-5">
+        <div className="space-y-4 border-b border-hairline p-4 sm:p-5">
+          {/* 7 Required Queue Filter Controls */}
+          <div
+            role="tablist"
+            aria-label="Filter rider applications by review stage"
+            className="flex flex-wrap gap-2"
+          >
+            {APPLICATION_FILTER_TABS.map((tab) => {
+              const active = filter === tab.value;
+              const count = summary[tab.countKey];
+              return (
+                <button
+                  key={tab.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    setFilter(tab.value);
+                    setPage(1);
+                  }}
+                  className={`inline-flex min-h-[38px] items-center gap-2 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                    active
+                      ? 'border-brand-navy bg-brand-navy text-white'
+                      : 'border-hairline bg-surface text-ink-muted hover:bg-canvas hover:text-ink'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 text-[11px] tabular-nums ${
+                      active ? 'bg-white/20 text-white' : 'bg-canvas text-ink'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
           <FilterToolbar
             searchValue={search}
-            onSearchChange={setSearch}
-            searchPlaceholder="Search applicants by name, email, or plate..."
+            onSearchChange={(val) => {
+              setSearch(val);
+              setPage(1);
+            }}
+            searchPlaceholder="Search by rider name, email, or plate number..."
             filters={
-              <SegmentedToggle<ApplicationStageFilter>
-                ariaLabel="Filter applications by verification stage"
-                size="sm"
-                value={stageFilter}
-                onChange={setStageFilter}
-                options={[
-                  { value: 'all', label: 'All' },
-                  { value: 'contact_pending', label: 'Contact' },
-                  { value: 'eligibility_review', label: 'Eligibility' },
-                  { value: 'ready_for_approval', label: 'Ready' },
-                ]}
-              />
+              <label className="flex items-center gap-2 text-xs text-ink-muted">
+                <span className="font-semibold text-ink">Pilot area:</span>
+                <select
+                  aria-label="Filter applications by pilot area"
+                  value={pilotArea}
+                  onChange={(e) => {
+                    setPilotArea(e.target.value);
+                    setPage(1);
+                  }}
+                  className="min-h-[38px] rounded-xl border border-hairline bg-surface px-2.5 text-xs text-ink"
+                >
+                  <option value="">All pilot areas</option>
+                  {pilotAreas.map((area) => (
+                    <option key={area} value={area}>
+                      {area}
+                    </option>
+                  ))}
+                </select>
+              </label>
             }
           />
         </div>
 
         <DataTable
           columns={columns}
-          rows={filtered}
-          rowKey={(row) => row.id}
+          rows={applications}
+          rowKey={(row) => row.profileId}
           onRowClick={(row) => {
-            setSelected(row);
-            setDecisionNotice(null);
+            setBannerMessage(null);
+            setSelectedProfileId(row.profileId);
           }}
-          emptyTitle="No public rider applications in queue"
-          emptyDescription="Newly submitted okada rider applications from /rider will queue here for step-by-step verification once the admin rider review API is connected."
+          emptyTitle={
+            loading
+              ? 'Loading rider applications...'
+              : 'No rider applications match this filter'
+          }
+          emptyDescription={
+            loading
+              ? 'Loading live applications and legacy review records from Supabase.'
+              : 'Public rider applications submitted on /rider and legacy riders requiring review appear here automatically. Click any row to open the step-by-step verification drawer.'
+          }
         />
-      </SurfaceCard>
 
-      <SlideOverDrawer
-        open={Boolean(selected)}
-        onClose={() => setSelected(null)}
-        title={selected?.applicantName ?? 'Application Verification'}
-        subtitle="Verification decisions are distinct from operational approval"
-        footer={
-          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-            <Button
-              variant="outline-danger"
-              onClick={() =>
-                setDecisionNotice(
-                  'Recording verification rejection will activate once the admin rider review API is connected.'
-                )
-              }
-            >
-              Mark ineligible
-            </Button>
-            <Button
-              variant="accent"
-              onClick={() =>
-                setDecisionNotice(
-                  'Marking an application verified will activate once the admin rider review API is connected.'
-                )
-              }
-            >
-              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-              <span>Mark verified</span>
-            </Button>
-          </div>
-        }
-      >
-        {selected && (
-          <div className="space-y-4">
-            <dl className="space-y-2.5 text-sm">
-              <div className="flex justify-between gap-4 border-b border-hairline pb-2.5">
-                <dt className="text-ink-muted">Email</dt>
-                <dd className="font-medium text-ink">{selected.email}</dd>
-              </div>
-              <div className="flex justify-between gap-4 border-b border-hairline pb-2.5">
-                <dt className="text-ink-muted">Phone</dt>
-                <dd className="tabular-nums">{selected.phoneMasked}</dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-ink-muted">Plate number</dt>
-                <dd className="font-mono">{selected.plateNumber ?? 'Not supplied'}</dd>
-              </div>
-            </dl>
-            {decisionNotice && (
-              <NoticeBanner tone="warning" title="Verification API pending">
-                {decisionNotice}
-              </NoticeBanner>
-            )}
+        {pagination.totalPages > 1 && (
+          <div className="flex items-center justify-between border-t border-hairline px-4 py-3 text-xs text-ink-muted sm:px-5">
+            <span className="tabular-nums">
+              Page {pagination.page} of {pagination.totalPages} ({pagination.total} total)
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={pagination.page <= 1 || loading}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Previous</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={pagination.page >= pagination.totalPages || loading}
+                onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+              >
+                <span>Next</span>
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </div>
           </div>
         )}
-      </SlideOverDrawer>
+      </SurfaceCard>
+
+      <RiderReviewDrawer
+        profileId={selectedProfileId}
+        onClose={() => setSelectedProfileId(null)}
+        onReviewCompleted={handleMutationComplete}
+      />
     </div>
   );
 }
