@@ -16,6 +16,7 @@ export const LEGAL_PLACEHOLDERS = {
   websiteUrl: '[https://zogbem.vercel.app]',
   effectiveDate: '[Febuary 22, 2027]',
   lastUpdatedDate: '[December 28, 2026]',
+  governingCourts: '[GOVERNING_JURISDICTION_COURTS_NIGERIA]',
 } as const;
 
 export interface LegalPlaceholderDescriptor {
