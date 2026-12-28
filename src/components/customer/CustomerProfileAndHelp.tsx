@@ -5,7 +5,6 @@ import { useState } from 'react';
 import {
   ArrowRight,
   Bike,
-  HelpCircle,
   Lock,
   LogOut,
   ShieldCheck,
@@ -15,7 +14,6 @@ import { BRAND_CONFIG } from '@/config/brand';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { FormField } from '@/components/ui/FormField';
-import { NoticeBanner } from '@/components/ui/NoticeBanner';
 import { StatusIndicator } from '@/components/ui/StatusIndicator';
 import { StatusTag } from '@/components/ui/StatusTag';
 import { SurfaceCard } from '@/components/ui/SurfaceCard';
@@ -278,21 +276,6 @@ export function CustomerHelpView() {
           </SurfaceCard>
         ))}
       </div>
-
-      <NoticeBanner tone="info" title="Need rider onboarding?">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <span>
-            Interested okada riders can apply for verification and administrator approval in the Rider Portal.
-          </span>
-          <Link
-            href="/rider"
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-brand-navy px-3.5 py-2 text-xs font-semibold text-white hover:bg-brand-navy-hover whitespace-nowrap"
-          >
-            <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Go to Rider Portal</span>
-          </Link>
-        </div>
-      </NoticeBanner>
     </div>
   );
 }

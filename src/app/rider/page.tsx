@@ -2,6 +2,7 @@ import {
   getServerAuthContext,
   isRiderOperationallyVerified,
 } from '@/lib/auth/server-auth';
+import { getCanonicalAppOrigin } from '@/config/env';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { getActivePilotAreasWithClient } from '@/lib/rider/application';
 import { loadRiderMarketplaceBundle } from '@/lib/marketplace/rider-views';
@@ -100,10 +101,13 @@ export default async function RiderPage({
       ? rawAuthError
       : null;
 
+  const originValidation = getCanonicalAppOrigin();
+
   return (
     <RiderShell
       initialState={{
         dbConfigured: auth.dbConfigured,
+        configuredAppOrigin: originValidation.ok ? originValidation.origin : null,
         isAuthenticated: auth.isAuthenticated,
         isAnonymous: auth.isAnonymous,
         profileId: auth.profile?.id ?? null,

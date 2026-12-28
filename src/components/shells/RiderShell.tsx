@@ -45,6 +45,7 @@ import type {
 
 export interface RiderInitialState {
   dbConfigured: boolean;
+  configuredAppOrigin?: string | null;
   isAuthenticated: boolean;
   isAnonymous?: boolean;
   profileId?: string | null;
@@ -864,6 +865,7 @@ export function RiderShell({
               setFeedback(null);
             }}
             dbConfigured={initialState.dbConfigured}
+            configuredAppOrigin={initialState.configuredAppOrigin ?? null}
             busy={busy}
             feedback={feedback}
             onSignIn={handleLogin}

@@ -10,6 +10,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { PUBLIC_ROUTES } from '../src/config/legal';
+
 const ROOT = process.cwd();
 
 function readSrc(relativePath: string): string {
@@ -28,12 +30,132 @@ function collectFiles(dir: string, acc: string[] = []): string[] {
   return acc;
 }
 
-test('UI Invariant: Customer navigation is standardized as Home / Rides / Help / Profile', () => {
+test('UI Invariant: Customer navigation is standardized as exactly Home / Rides / Help / Profile', () => {
   const customerShell = readSrc('components/shells/CustomerShell.tsx');
-  assert.match(customerShell, /label:\s*'Home'/);
-  assert.match(customerShell, /label:\s*'Rides'/);
-  assert.match(customerShell, /label:\s*'Help'/);
-  assert.match(customerShell, /label:\s*'Profile'/);
+
+  const navItemsMatch = customerShell.match(
+    /const CUSTOMER_NAV_ITEMS:[\s\S]*?=\s*\[([\s\S]*?)\];/
+  );
+  assert.ok(navItemsMatch, 'Expected CUSTOMER_NAV_ITEMS definition in CustomerShell.tsx');
+
+  const labels = Array.from(navItemsMatch[1].matchAll(/label:\s*'([^']+)'/g)).map(
+    (m) => m[1]
+  );
+  assert.deepEqual(labels, ['Home', 'Rides', 'Help', 'Profile']);
+
+  // Mobile BottomNavBar uses the exact same 4-item list
+  assert.match(customerShell, /<BottomNavBar[\s\S]*?items=\{CUSTOMER_NAV_ITEMS\}/);
+});
+
+test('UI Invariant: Customer dashboard header does not promote Rider Portal', () => {
+  const customerShell = readSrc('components/shells/CustomerShell.tsx');
+
+  const headerMatch = customerShell.match(/<header[\s\S]*?<\/header>/);
+  assert.ok(headerMatch, 'Expected <header> element in CustomerShell.tsx');
+  const headerMarkup = headerMatch[0];
+
+  assert.doesNotMatch(
+    headerMarkup,
+    /Rider Portal|href\s*=\s*["']\/rider|PUBLIC_ROUTES\.riderPortal/,
+    'Customer header must not promote or link to Rider Portal'
+  );
+  assert.doesNotMatch(
+    headerMarkup,
+    /\/admin/,
+    'Customer header must never link to /admin'
+  );
+});
+
+test('UI Invariant: Customer Profile preserves Open Rider Portal shortcut while Customer Help removes redundant rider-onboarding promotion', () => {
+  const profileAndHelp = readSrc('components/customer/CustomerProfileAndHelp.tsx');
+
+  const helpFnStart = profileAndHelp.indexOf('export function CustomerHelpView');
+  assert.ok(helpFnStart > 0, 'Expected CustomerHelpView export in CustomerProfileAndHelp.tsx');
+
+  const profileSection = profileAndHelp.slice(0, helpFnStart);
+  const helpSection = profileAndHelp.slice(helpFnStart);
+
+  // Profile preserves the dedicated Rider Portal card and link
+  assert.match(
+    profileSection,
+    /href\s*=\s*["']\/rider["']/,
+    'CustomerProfileView must preserve /rider link'
+  );
+  assert.match(
+    profileSection,
+    /Open Rider Portal/,
+    'CustomerProfileView must preserve "Open Rider Portal" CTA label'
+  );
+
+  // Help screen no longer shows the redundant rider-onboarding promotion
+  assert.doesNotMatch(
+    helpSection,
+    /Need rider onboarding\?|Go to Rider Portal|href\s*=\s*["']\/rider|PUBLIC_ROUTES\.riderPortal/,
+    'CustomerHelpView must not contain the redundant rider-onboarding promotion'
+  );
+});
+
+test('UI Invariant: Customer dashboard footer exposes /about, /privacy, and /terms without obstructing mobile navigation', () => {
+  const customerShell = readSrc('components/shells/CustomerShell.tsx');
+
+  const footerMatch = customerShell.match(/<footer[\s\S]*?<\/footer>/);
+  assert.ok(footerMatch, 'Expected responsive <footer> element in CustomerShell.tsx');
+  const footerMarkup = footerMatch[0];
+
+  // PUBLIC_ROUTES maps cleanly to the canonical public paths
+  assert.equal(PUBLIC_ROUTES.about, '/about');
+  assert.equal(PUBLIC_ROUTES.privacy, '/privacy');
+  assert.equal(PUBLIC_ROUTES.terms, '/terms');
+
+  // Footer exposes About, Privacy Policy, and Terms of Service links
+  assert.match(
+    footerMarkup,
+    /href=\{PUBLIC_ROUTES\.about\}|href=["']\/about["']/,
+    'Customer footer must link to /about'
+  );
+  assert.match(
+    footerMarkup,
+    /href=\{PUBLIC_ROUTES\.privacy\}|href=["']\/privacy["']/,
+    'Customer footer must link to /privacy'
+  );
+  assert.match(
+    footerMarkup,
+    /href=\{PUBLIC_ROUTES\.terms\}|href=["']\/terms["']/,
+    'Customer footer must link to /terms'
+  );
+  assert.match(footerMarkup, /About\s+\{BRAND_CONFIG\.name\}|About ZOGBEM/);
+  assert.match(footerMarkup, /Privacy Policy/);
+  assert.match(footerMarkup, /Terms of Service/);
+
+  // Footer stays clear of /admin links and remains outside activeTab branches so it persists across all 4 tabs
+  assert.doesNotMatch(footerMarkup, /\/admin/, 'Customer footer must never link to /admin');
+  const mainCloseIdx = customerShell.indexOf('</main>');
+  const footerOpenIdx = customerShell.indexOf('<footer');
+  assert.ok(
+    mainCloseIdx > 0 && footerOpenIdx > mainCloseIdx,
+    'Customer footer must render outside <main> so it remains accessible across Home, Rides, Help, and Profile'
+  );
+});
+
+test('UI Invariant: Public pages and routes remain intact with prospective Rider Portal access', () => {
+  for (const routeFile of [
+    'src/app/about/page.tsx',
+    'src/app/privacy/page.tsx',
+    'src/app/terms/page.tsx',
+    'src/app/page.tsx',
+    'src/app/rider/page.tsx',
+    'src/app/admin/page.tsx',
+  ]) {
+    assert.ok(fs.existsSync(path.join(ROOT, routeFile)), `Missing route file: ${routeFile}`);
+  }
+
+  const publicChrome = readSrc('components/public/PublicSiteChrome.tsx');
+  const aboutPage = readSrc('app/about/page.tsx');
+
+  // Public site navigation and About page retain Rider Portal entry points
+  assert.match(publicChrome, /PUBLIC_ROUTES\.riderPortal/);
+  assert.match(publicChrome, /Rider Portal/);
+  assert.match(aboutPage, /PUBLIC_ROUTES\.riderPortal/);
 });
 
 test('UI Invariant: Customer discovery uses 01/05 through 05/05 progression and C07-C16 screens exist', () => {

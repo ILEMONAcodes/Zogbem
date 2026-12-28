@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import Link from 'next/link';
+import { useRef, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
   Bike,
@@ -20,11 +21,14 @@ import { SurfaceCard } from '@/components/ui/SurfaceCard';
 import type { RiderAuthScreen } from '@/components/rider/types';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { normalizeNigerianPhoneToE164 } from '@/lib/rider/application';
+import { buildRiderOAuthCallbackUrl } from '@/lib/auth/rider-oauth';
+import { RIDER_FORGOT_PASSWORD_PATH } from '@/lib/auth/rider-password-recovery';
 
 interface RiderAuthScreensProps {
   screen: RiderAuthScreen;
   onSwitchScreen: (screen: RiderAuthScreen) => void;
   dbConfigured: boolean;
+  configuredAppOrigin?: string | null;
   busy: boolean;
   feedback: { tone: 'success' | 'warning' | 'danger'; message: string } | null;
   onSignIn: (email: string, password: string) => Promise<void>;
@@ -69,6 +73,7 @@ export function RiderAuthScreens({
   screen,
   onSwitchScreen,
   dbConfigured,
+  configuredAppOrigin = null,
   busy,
   feedback,
   onSignIn,
@@ -89,13 +94,14 @@ export function RiderAuthScreens({
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
 
-  // R02 Step 1 (Auth signup) state
+  // R02 Step 1 (Auth signup) & shared Google OAuth state
   const [signupFullName, setSignupFullName] = useState('');
   const [signupEmail, setSignupEmail] = useState('');
   const [signupPassword, setSignupPassword] = useState('');
   const [showRegPassword, setShowRegPassword] = useState(false);
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [oauthSubmitting, setOauthSubmitting] = useState(false);
+  const oauthSubmittingRef = useRef(false);
   const [verificationEmailSentTo, setVerificationEmailSentTo] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(
     getCallbackErrorMessage(authCallbackError)
@@ -154,14 +160,21 @@ export function RiderAuthScreens({
       return;
     }
 
+    const callbackUrl = buildRiderOAuthCallbackUrl(
+      configuredAppOrigin ? { rawAppUrl: configuredAppOrigin } : undefined
+    );
+    if (!callbackUrl.ok) {
+      setAuthError(callbackUrl.error);
+      return;
+    }
+
     setAuthSubmitting(true);
     try {
-      const emailRedirectTo = `${window.location.origin}/auth/callback`;
       const { data, error } = await supabase.auth.signUp({
         email: trimmedEmail,
         password: signupPassword,
         options: {
-          emailRedirectTo,
+          emailRedirectTo: callbackUrl.redirectTo,
           data: {
             full_name: trimmedName,
           },
@@ -197,10 +210,11 @@ export function RiderAuthScreens({
     }
   }
 
-  async function handleGoogleSignup() {
+  async function handleGoogleContinue(mode: 'signin' | 'register') {
+    if (oauthSubmittingRef.current) return;
     setAuthError(null);
 
-    if (registrationBlockedByPilotArea) {
+    if (mode === 'register' && registrationBlockedByPilotArea) {
       setAuthError(
         'Rider registration is currently unavailable because no active pilot service area is configured yet.'
       );
@@ -215,13 +229,21 @@ export function RiderAuthScreens({
       return;
     }
 
+    const callbackUrl = buildRiderOAuthCallbackUrl(
+      configuredAppOrigin ? { rawAppUrl: configuredAppOrigin } : undefined
+    );
+    if (!callbackUrl.ok) {
+      setAuthError(callbackUrl.error);
+      return;
+    }
+
+    oauthSubmittingRef.current = true;
     setOauthSubmitting(true);
     try {
-      const redirectTo = `${window.location.origin}/auth/callback`;
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
-          redirectTo,
+          redirectTo: callbackUrl.redirectTo,
         },
       });
 
@@ -229,10 +251,12 @@ export function RiderAuthScreens({
         setAuthError(
           error.message || 'Unable to start Google sign-in right now.'
         );
+        oauthSubmittingRef.current = false;
         setOauthSubmitting(false);
       }
     } catch {
       setAuthError('Network error while connecting to Google sign-in.');
+      oauthSubmittingRef.current = false;
       setOauthSubmitting(false);
     }
   }
@@ -371,7 +395,7 @@ export function RiderAuthScreens({
             <SurfaceCard
               kicker="Rider Sign In"
               title="Welcome back"
-              description="Enter the email address and password for your registered ZOGBEM rider account."
+              description="Continue with Google or enter the email address and password for your registered ZOGBEM rider account."
               className="h-full"
             >
               {!dbConfigured && (
@@ -384,75 +408,127 @@ export function RiderAuthScreens({
                 </div>
               )}
 
-              <form onSubmit={handleLoginSubmit} className="space-y-4">
-                <FormField
-                  id="rider-email"
-                  label="Email address"
-                  type="email"
-                  autoComplete="email"
-                  required
-                  value={loginEmail}
-                  onChange={(e) => setLoginEmail(e.target.value)}
-                  placeholder="rider@example.com"
-                />
+              {authError && (
+                <div className="mb-4">
+                  <NoticeBanner tone="danger" title="Sign-in notice">
+                    {authError}
+                  </NoticeBanner>
+                </div>
+              )}
 
-                <FormField
-                  id="rider-password"
-                  label="Password"
-                  type={showLoginPassword ? 'text' : 'password'}
-                  autoComplete="current-password"
-                  required
-                  minLength={8}
-                  value={loginPassword}
-                  onChange={(e) => setLoginPassword(e.target.value)}
-                  placeholder="Enter your password"
-                  rightSlot={
-                    <button
-                      type="button"
-                      onClick={() => setShowLoginPassword((prev) => !prev)}
-                      aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
-                      className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
-                    >
-                      {showLoginPassword ? (
-                        <EyeOff className="h-4 w-4" aria-hidden="true" />
-                      ) : (
-                        <Eye className="h-4 w-4" aria-hidden="true" />
-                      )}
-                    </button>
-                  }
-                />
+              <div className="space-y-5">
+                <div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="lg"
+                    fullWidth
+                    onClick={() => handleGoogleContinue('signin')}
+                    disabled={!dbConfigured || busy || oauthSubmitting}
+                  >
+                    <span>
+                      {oauthSubmitting
+                        ? 'Redirecting to Google...'
+                        : 'Continue with Google'}
+                    </span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Button>
+                  <p className="mt-1.5 text-center text-xs text-ink-muted">
+                    Returning riders go to their dashboard or application status; first-time Google users continue to rider onboarding.
+                  </p>
+                </div>
 
-                {feedback && (
-                  <StatusIndicator
-                    tone={feedback.tone}
-                    label={
-                      feedback.tone === 'success'
-                        ? 'Signed in'
-                        : feedback.tone === 'warning'
-                          ? 'Service Notice'
-                          : 'Sign-in blocked'
-                    }
-                    detail={feedback.message}
+                <div className="relative flex items-center py-1">
+                  <div className="grow border-t border-hairline" />
+                  <span className="mx-3 text-xs font-medium text-ink-muted uppercase">
+                    or sign in with email
+                  </span>
+                  <div className="grow border-t border-hairline" />
+                </div>
+
+                <form onSubmit={handleLoginSubmit} className="space-y-4">
+                  <FormField
+                    id="rider-email"
+                    label="Email address"
+                    type="email"
+                    autoComplete="email"
+                    required
+                    value={loginEmail}
+                    onChange={(e) => setLoginEmail(e.target.value)}
+                    placeholder="rider@example.com"
                   />
-                )}
 
-                <Button
-                  type="submit"
-                  variant="accent"
-                  size="lg"
-                  fullWidth
-                  disabled={busy}
-                >
-                  <span>{busy ? 'Verifying credentials...' : 'Sign in to rider portal'}</span>
-                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                </Button>
-              </form>
+                  <div className="space-y-1.5">
+                    <FormField
+                      id="rider-password"
+                      label="Password"
+                      type={showLoginPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      required
+                      minLength={8}
+                      value={loginPassword}
+                      onChange={(e) => setLoginPassword(e.target.value)}
+                      placeholder="Enter your password"
+                      rightSlot={
+                        <button
+                          type="button"
+                          onClick={() => setShowLoginPassword((prev) => !prev)}
+                          aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                          className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
+                        >
+                          {showLoginPassword ? (
+                            <EyeOff className="h-4 w-4" aria-hidden="true" />
+                          ) : (
+                            <Eye className="h-4 w-4" aria-hidden="true" />
+                          )}
+                        </button>
+                      }
+                    />
+                    <div className="flex justify-end">
+                      <Link
+                        href={RIDER_FORGOT_PASSWORD_PATH}
+                        className="inline-flex min-h-[32px] items-center rounded px-1 text-xs font-semibold text-brand-navy underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-amber"
+                      >
+                        Forgot password?
+                      </Link>
+                    </div>
+                  </div>
+
+                  {feedback && (
+                    <StatusIndicator
+                      tone={feedback.tone}
+                      label={
+                        feedback.tone === 'success'
+                          ? 'Signed in'
+                          : feedback.tone === 'warning'
+                            ? 'Service Notice'
+                            : 'Sign-in blocked'
+                      }
+                      detail={feedback.message}
+                    />
+                  )}
+
+                  <Button
+                    type="submit"
+                    variant="accent"
+                    size="lg"
+                    fullWidth
+                    disabled={busy || oauthSubmitting}
+                  >
+                    <span>{busy ? 'Verifying credentials...' : 'Sign in to rider portal'}</span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Button>
+                </form>
+              </div>
 
               <div className="mt-6 border-t border-hairline pt-4 text-center text-sm text-ink-muted">
                 <span>New to ZOGBEM in {BRAND_CONFIG.pilotArea.city}? </span>
                 <button
                   type="button"
-                  onClick={() => onSwitchScreen('R02')}
+                  onClick={() => {
+                    setAuthError(null);
+                    onSwitchScreen('R02');
+                  }}
                   className="font-semibold text-brand-navy underline-offset-4 hover:underline"
                 >
                   Apply to ride with ZOGBEM
@@ -773,7 +849,7 @@ export function RiderAuthScreens({
               variant="secondary"
               size="lg"
               fullWidth
-              onClick={handleGoogleSignup}
+              onClick={() => handleGoogleContinue('register')}
               disabled={
                 !dbConfigured ||
                 registrationBlockedByPilotArea ||
@@ -862,7 +938,10 @@ export function RiderAuthScreens({
             <div className="flex flex-col-reverse gap-3 border-t border-hairline pt-4 sm:flex-row sm:items-center sm:justify-between">
               <button
                 type="button"
-                onClick={() => onSwitchScreen('R04')}
+                onClick={() => {
+                  setAuthError(null);
+                  onSwitchScreen('R04');
+                }}
                 className="min-h-[44px] text-sm font-semibold text-brand-navy underline-offset-4 hover:underline"
               >
                 Already registered? Sign in

@@ -6,11 +6,120 @@ const PLACEHOLDER_MARKERS = [
   'MY_',
 ];
 
+const LOCAL_DEV_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+const DISALLOWED_BIND_HOSTNAMES = new Set(['0.0.0.0', '[::]', '::']);
+
 export function isConfiguredEnvValue(value: string | undefined): value is string {
   if (!value || value.trim().length === 0) {
     return false;
   }
   return !PLACEHOLDER_MARKERS.some((marker) => value.includes(marker));
+}
+
+export interface CanonicalAppOriginResult {
+  ok: true;
+  origin: string;
+}
+
+export interface CanonicalAppOriginError {
+  ok: false;
+  reason:
+    | 'missing'
+    | 'malformed'
+    | 'credentials_not_allowed'
+    | 'unexpected_path_or_query'
+    | 'disallowed_host'
+    | 'https_required';
+}
+
+export type CanonicalAppOriginValidation =
+  | CanonicalAppOriginResult
+  | CanonicalAppOriginError;
+
+/**
+ * Validates a configured canonical public application origin (NEXT_PUBLIC_APP_URL).
+ * - Rejects empty/placeholder values, whitespace/control chars, backslashes, and malformed URLs.
+ * - Rejects embedded credentials, non-root paths, query strings, and hash fragments.
+ * - Rejects unspecified/internal bind addresses (0.0.0.0, [::]).
+ * - Requires HTTPS outside local development; permits http:// only on loopback hosts
+ *   (localhost, 127.0.0.1, [::1]) when NODE_ENV !== 'production'.
+ */
+export function validateCanonicalAppOrigin(
+  rawValue: string | undefined,
+  options?: { nodeEnv?: string }
+): CanonicalAppOriginValidation {
+  if (!isConfiguredEnvValue(rawValue)) {
+    return { ok: false, reason: 'missing' };
+  }
+
+  const trimmed = rawValue.trim();
+  if (/[\s\u0000-\u001f\u007f\\]/.test(trimmed)) {
+    return { ok: false, reason: 'malformed' };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, reason: 'malformed' };
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { ok: false, reason: 'malformed' };
+  }
+
+  if (parsed.username !== '' || parsed.password !== '') {
+    return { ok: false, reason: 'credentials_not_allowed' };
+  }
+
+  if (
+    parsed.pathname !== '/' ||
+    parsed.search !== '' ||
+    parsed.hash !== '' ||
+    trimmed.includes('?') ||
+    trimmed.includes('#')
+  ) {
+    return { ok: false, reason: 'unexpected_path_or_query' };
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  if (!hostname || DISALLOWED_BIND_HOSTNAMES.has(hostname)) {
+    return { ok: false, reason: 'disallowed_host' };
+  }
+
+  const isLocalDevHost = LOCAL_DEV_HOSTNAMES.has(hostname);
+  const nodeEnv = options?.nodeEnv ?? process.env.NODE_ENV;
+  const isProduction = nodeEnv === 'production';
+
+  if (parsed.protocol === 'https:') {
+    if (isProduction && isLocalDevHost) {
+      return { ok: false, reason: 'disallowed_host' };
+    }
+    return { ok: true, origin: parsed.origin };
+  }
+
+  if (parsed.protocol === 'http:') {
+    if (!isProduction && isLocalDevHost) {
+      return { ok: true, origin: parsed.origin };
+    }
+    return { ok: false, reason: 'https_required' };
+  }
+
+  return { ok: false, reason: 'malformed' };
+}
+
+/**
+ * Resolves and validates the canonical public origin from NEXT_PUBLIC_APP_URL.
+ */
+export function getCanonicalAppOrigin(options?: {
+  rawAppUrl?: string | undefined;
+  nodeEnv?: string;
+}): CanonicalAppOriginValidation {
+  const raw =
+    options && 'rawAppUrl' in options
+      ? options.rawAppUrl
+      : process.env.NEXT_PUBLIC_APP_URL;
+  return validateCanonicalAppOrigin(raw, { nodeEnv: options?.nodeEnv });
 }
 
 export interface PublicSupabaseEnv {

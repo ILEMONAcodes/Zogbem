@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { Clock, HelpCircle, Home, User } from 'lucide-react';
+import { BRAND_CONFIG } from '@/config/brand';
+import { PUBLIC_ROUTES } from '@/config/legal';
 import { BrandWordmark } from '@/components/ui/BrandWordmark';
 import { BottomNavBar, type BottomNavItem } from '@/components/ui/BottomNavBar';
 import { Button } from '@/components/ui/Button';
@@ -594,7 +596,7 @@ export function CustomerShell({
     : null;
 
   return (
-    <div className="min-h-screen bg-canvas pb-20 md:pb-12">
+    <div className="flex min-h-screen flex-col bg-canvas pb-[calc(5rem+env(safe-area-inset-bottom,0px))] md:pb-0">
       {/* Top Bar: 3-zone contract; NEVER links to /admin */}
       <header className="sticky top-0 z-30 border-b border-hairline bg-surface/95 backdrop-blur-sm">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-6 px-4 sm:h-16 sm:px-6 lg:px-8">
@@ -612,7 +614,7 @@ export function CustomerShell({
                   type="button"
                   onClick={() => setActiveTab(id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`shrink-0 whitespace-nowrap border-b-2 py-1 transition-colors ${
+                  className={`shrink-0 whitespace-nowrap border-b-2 py-1 transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-brand-amber ${
                     active
                       ? 'border-brand-amber font-semibold text-brand-navy'
                       : 'border-transparent hover:text-brand-navy'
@@ -622,12 +624,6 @@ export function CustomerShell({
                 </button>
               );
             })}
-            <Link
-              href="/rider"
-              className="shrink-0 whitespace-nowrap border-b-2 border-transparent py-1 transition-colors hover:text-brand-navy"
-            >
-              Rider Portal
-            </Link>
           </nav>
 
           <div className="shrink-0">
@@ -660,7 +656,7 @@ export function CustomerShell({
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6 sm:py-7 lg:px-8">
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-5 sm:px-6 sm:py-7 lg:px-8">
         {activeTab === 'home' &&
           (activeRide && activeStage ? (
             <CustomerActiveRideFlow
@@ -736,6 +732,56 @@ export function CustomerShell({
           />
         )}
       </main>
+
+      {/* Customer dashboard footer: exposes About, Privacy Policy, and Terms of Service */}
+      <footer className="mt-8 border-t border-hairline bg-surface">
+        <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-7 lg:px-8">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-1">
+              <BrandWordmark href={PUBLIC_ROUTES.customerPortal} />
+              <p className="text-xs leading-relaxed text-ink-muted">
+                {BRAND_CONFIG.pilotArea.city}, {BRAND_CONFIG.pilotArea.state} ·{' '}
+                {BRAND_CONFIG.pilotArea.serviceMode} · Direct offline cash settlement (
+                {BRAND_CONFIG.pilotArea.currencySymbol})
+              </p>
+            </div>
+
+            <nav
+              aria-label="Customer footer information"
+              className="flex flex-wrap items-center gap-x-2 gap-y-1 sm:gap-x-3"
+            >
+              <Link
+                href={PUBLIC_ROUTES.about}
+                className="inline-flex min-h-[44px] items-center rounded-md px-2.5 py-2 text-sm font-medium text-ink-muted transition-colors hover:bg-canvas hover:text-brand-navy focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-amber"
+              >
+                About {BRAND_CONFIG.name}
+              </Link>
+              <Link
+                href={PUBLIC_ROUTES.privacy}
+                className="inline-flex min-h-[44px] items-center rounded-md px-2.5 py-2 text-sm font-medium text-ink-muted transition-colors hover:bg-canvas hover:text-brand-navy focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-amber"
+              >
+                Privacy Policy
+              </Link>
+              <Link
+                href={PUBLIC_ROUTES.terms}
+                className="inline-flex min-h-[44px] items-center rounded-md px-2.5 py-2 text-sm font-medium text-ink-muted transition-colors hover:bg-canvas hover:text-brand-navy focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-amber"
+              >
+                Terms of Service
+              </Link>
+            </nav>
+          </div>
+
+          <div className="mt-4 flex flex-col gap-1 border-t border-hairline pt-4 text-xs text-ink-muted sm:flex-row sm:items-center sm:justify-between">
+            <p>Verified {BRAND_CONFIG.pilotArea.city} landmarks &amp; mutual fare agreement.</p>
+            <p>
+              Pilot area:{' '}
+              <span className="font-medium text-ink">
+                {BRAND_CONFIG.pilotArea.city}, {BRAND_CONFIG.pilotArea.state}
+              </span>
+            </p>
+          </div>
+        </div>
+      </footer>
 
       {/* Standardized 4-tab mobile bottom nav: Home / Rides / Help / Profile */}
       <BottomNavBar
