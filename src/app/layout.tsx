@@ -7,6 +7,15 @@ export const metadata: Metadata = {
   title: `${BRAND_CONFIG.name} — ${BRAND_CONFIG.shortTagline}`,
   description:
     'Ilorin hyperlocal okada ride-request marketplace — Phase 1 foundation for customers, riders, and administrators.',
+  icons: {
+    icon: [
+      { url: '/logo.svg', type: 'image/svg+xml' },
+      { url: '/favicon-32x32.png', sizes: '32x32', type: 'image/png' },
+      { url: '/favicon.ico', sizes: 'any' },
+    ],
+    shortcut: ['/favicon.ico'],
+    apple: [{ url: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
+  },
   openGraph: {
     title: `${BRAND_CONFIG.name} — ${BRAND_CONFIG.shortTagline}`,
     description:
