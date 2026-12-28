@@ -2,10 +2,12 @@
 
 import { useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Clock,
   Phone,
+  RefreshCw,
   ShieldCheck,
   Star,
   XCircle,
@@ -23,15 +25,22 @@ import {
   type CustomerActiveRideView,
   type CustomerActiveStage,
 } from '@/components/customer/types';
+import type { TripProblemCategory } from '@/types/database';
 
 interface CustomerActiveRideFlowProps {
   stage: CustomerActiveStage;
   ride: CustomerActiveRideView;
-  onAcceptCounteroffer?: () => void;
-  onDeclineCounteroffer?: () => void;
+  busy?: boolean;
+  actionError?: string | null;
+  actionSuccess?: string | null;
+  onRefresh?: () => void;
+  onAcceptCounteroffer: (offerId: string) => Promise<void>;
+  onDeclineCounteroffer: (offerId: string) => Promise<void>;
+  onCancelRide: (reason: string) => Promise<void>;
   onProceedToTracking?: () => void;
   onOpenFeedback?: () => void;
-  onSubmitFeedback?: (rating: number, comment: string) => void;
+  onSubmitFeedback: (rating: number, comment: string) => Promise<void>;
+  onReportProblem: (category: TripProblemCategory, description: string) => Promise<boolean>;
   onReturnHome: () => void;
 }
 
@@ -40,75 +49,218 @@ export function deriveCustomerActiveStage(
 ): CustomerActiveStage {
   if (ride.status === 'cancelled' || ride.status === 'expired') return 'C14';
   if (ride.status === 'completed') {
-    return ride.feedbackSubmitted ? 'C12' : 'C12';
+    return 'C12';
   }
   if (ride.status === 'in_progress') return 'C11';
   if (ride.status === 'rider_en_route') {
-    return ride.pickupArrived ? 'C10' : 'C09';
+    return ride.pickupArrived || ride.arrivedAt ? 'C10' : 'C09';
   }
   if (ride.status === 'agreed') return 'C08';
-  return 'C07';
+  const pendingCount =
+    ride.pendingCounteroffers?.length ?? (ride.pendingCounteroffer ? 1 : 0);
+  if (pendingCount > 0) return 'C07';
+  return 'C06';
 }
+
+const PROBLEM_CATEGORIES: Array<{ value: TripProblemCategory; label: string }> = [
+  { value: 'safety_concern', label: 'Safety concern' },
+  { value: 'fare_dispute', label: 'Fare disagreement' },
+  { value: 'pickup_issue', label: 'Pickup location issue' },
+  { value: 'route_issue', label: 'Route or destination issue' },
+  { value: 'rider_no_show', label: 'Rider did not arrive' },
+  { value: 'stuck_trip', label: 'Trip stuck or needs admin review' },
+  { value: 'other', label: 'Other incident' },
+];
 
 export function CustomerActiveRideFlow({
   stage,
   ride,
+  busy = false,
+  actionError = null,
+  actionSuccess = null,
+  onRefresh,
   onAcceptCounteroffer,
   onDeclineCounteroffer,
+  onCancelRide,
   onProceedToTracking,
   onOpenFeedback,
   onSubmitFeedback,
+  onReportProblem,
   onReturnHome,
 }: CustomerActiveRideFlowProps) {
-  const [declineOpen, setDeclineOpen] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelReasonError, setCancelReasonError] = useState<string | null>(null);
+
   const [rating, setRating] = useState<number>(0);
   const [comment, setComment] = useState('');
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
 
-  // C07 — Rider Counteroffer Review
-  if (stage === 'C07') {
-    const counterFare = ride.riderCounterofferFareNgn;
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportCategory, setReportCategory] = useState<TripProblemCategory>('safety_concern');
+  const [reportDescription, setReportDescription] = useState('');
+  const [reportSubmitted, setReportSubmitted] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
+
+  const pickupDisplay = ride.pickupAreaLabel ?? ride.pickupLabel ?? 'Ilorin Pickup';
+  const exactPickupDisplay = ride.exactPickupNote ?? ride.pickupNote ?? pickupDisplay;
+  const proposedFare = ride.customerProposedFareNgn ?? ride.proposedFareNgn ?? 0;
+  const matchedPhone = ride.matchedRider?.contactPhone ?? ride.matchedRider?.phone ?? null;
+  const feedbackDone = Boolean(ride.feedbackSubmitted ?? ride.hasSubmittedFeedback);
+
+  const pendingOffers =
+    ride.pendingCounteroffers && ride.pendingCounteroffers.length > 0
+      ? ride.pendingCounteroffers
+      : ride.pendingCounteroffer
+        ? [ride.pendingCounteroffer]
+        : [];
+
+  async function handleConfirmCancel() {
+    const trimmed = cancelReason.trim();
+    if (trimmed.length < 3) {
+      setCancelReasonError('Please provide a brief cancellation reason (at least 3 characters).');
+      return;
+    }
+    setCancelReasonError(null);
+    setCancelOpen(false);
+    await onCancelRide(trimmed);
+    setCancelReason('');
+  }
+
+  async function handleSubmitReport() {
+    const trimmed = reportDescription.trim();
+    if (trimmed.length < 10) {
+      setReportError('Please describe the problem in at least 10 characters.');
+      return;
+    }
+    setReportError(null);
+    const ok = await onReportProblem(reportCategory, trimmed);
+    if (ok) {
+      setReportSubmitted(true);
+      setReportDescription('');
+      setReportOpen(false);
+    }
+  }
+
+  const cancelModal = (
+    <ConfirmDialog
+      open={cancelOpen}
+      onClose={() => {
+        setCancelOpen(false);
+        setCancelReasonError(null);
+      }}
+      onConfirm={handleConfirmCancel}
+      title="Cancel this ride request?"
+      description="Cancelling closes your request before the trip begins. Please provide a short reason for operational transparency."
+      confirmLabel={busy ? 'Cancelling...' : 'Confirm cancellation'}
+      confirmVariant="danger"
+    >
+      <div className="space-y-2">
+        <label
+          htmlFor="customer-cancel-reason"
+          className="block text-xs font-semibold text-ink"
+        >
+          Cancellation reason
+        </label>
+        <input
+          id="customer-cancel-reason"
+          type="text"
+          value={cancelReason}
+          onChange={(e) => {
+            setCancelReason(e.target.value);
+            setCancelReasonError(null);
+          }}
+          placeholder="e.g. Change of plans, wait time too long"
+          maxLength={240}
+          className="min-h-[42px] w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-ink placeholder:text-ink-muted/70 focus:border-brand-navy focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-brand-amber"
+        />
+        {cancelReasonError && (
+          <p className="text-xs font-medium text-status-danger">{cancelReasonError}</p>
+        )}
+      </div>
+    </ConfirmDialog>
+  );
+
+  // C06 — Finding an Approved Rider (live batched radius expansion)
+  if (stage === 'C06') {
+    const radiusKm = ((ride.searchRadiusMeters ?? 1000) / 1000).toFixed(1);
+    const matchingStage = ride.matchingStage ?? 1;
+    const notifiedCount = ride.notifiedRiderCount ?? 0;
+
     return (
-      <div className="mx-auto max-w-2xl space-y-5">
-        <section className="rounded-2xl bg-brand-navy p-5 text-white sm:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold tracking-wider text-brand-amber uppercase">
-              Rider Counteroffer · 1× Final Round
-            </span>
-            <StatusTag tone="warning">Response needed</StatusTag>
-          </div>
-          <h1 className="mt-2 text-2xl font-bold tracking-tight text-balance">
-            A rider suggested a different fare.
-          </h1>
-          <p className="mt-1.5 text-sm text-white/80">
-            Review the rider&apos;s single counteroffer. Accepting creates a confirmed fare agreement; declining closes this request.
-          </p>
-        </section>
+      <div className="mx-auto max-w-3xl space-y-5">
+        <StepProgressHeader
+          step={5}
+          totalSteps={5}
+          title="Finding an approved rider"
+          subtitle="Nearby approved riders in Free mode are reviewing your fare proposal."
+          rightSlot={
+            <div className="flex items-center gap-2">
+              <StatusTag tone="warning">Stage {matchingStage}/3 · {radiusKm} km</StatusTag>
+              {onRefresh && (
+                <Button variant="secondary" size="sm" onClick={onRefresh} disabled={busy}>
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Refresh</span>
+                </Button>
+              )}
+            </div>
+          }
+        />
 
-        <SurfaceCard kicker="Fare Comparison" title="Your proposal vs. rider counteroffer">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="rounded-xl border border-hairline bg-canvas/60 p-4">
+        {actionError && (
+          <NoticeBanner tone="danger" title="Action could not be completed">
+            {actionError}
+          </NoticeBanner>
+        )}
+        {actionSuccess && (
+          <NoticeBanner tone="success" title="Updated">
+            {actionSuccess}
+          </NoticeBanner>
+        )}
+
+        <SurfaceCard>
+          <div className="flex flex-col items-center py-4 text-center">
+            <div className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-brand-amber bg-status-warning-soft text-brand-navy">
+              <Clock className="h-7 w-7" aria-hidden="true" />
+            </div>
+            <h2 className="mt-4 text-lg font-bold text-ink">
+              Waiting for rider response
+            </h2>
+            <p className="mt-1.5 max-w-md text-sm leading-relaxed text-ink-muted">
+              Search expands automatically from 1.0 km to 1.5 km and 2.0 km over 3 minutes. Match time is not guaranteed.
+            </p>
+          </div>
+
+          <div className="mt-4 grid grid-cols-3 gap-2.5 text-center">
+            <div className="rounded-xl border border-hairline bg-canvas/50 p-3">
               <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-                Your original proposal
+                Search radius
               </p>
-              <p className="mt-2 text-2xl font-bold text-ink tabular-nums">
-                {formatNaira(ride.customerProposedFareNgn)}
+              <p className="mt-1 text-base font-bold text-brand-navy tabular-nums">
+                {radiusKm} km
               </p>
             </div>
-            <div className="rounded-xl border border-status-warning-border bg-status-warning-soft p-4">
-              <p className="text-[11px] font-semibold tracking-wider text-status-warning uppercase">
-                Rider&apos;s counteroffer (1×)
+            <div className="rounded-xl border border-hairline bg-canvas/50 p-3">
+              <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+                Riders notified
               </p>
-              <p className="mt-2 text-2xl font-bold text-brand-navy tabular-nums">
-                {counterFare !== null ? formatNaira(counterFare) : '—'}
+              <p className="mt-1 text-base font-bold text-brand-navy tabular-nums">
+                {notifiedCount}
+              </p>
+            </div>
+            <div className="rounded-xl border border-hairline bg-canvas/50 p-3">
+              <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+                Your offer
+              </p>
+              <p className="mt-1 text-base font-bold text-brand-navy tabular-nums">
+                {formatNaira(proposedFare)}
               </p>
             </div>
           </div>
 
-          <dl className="mt-4 space-y-2 border-t border-hairline pt-4 text-sm">
+          <dl className="mt-4 space-y-2.5 rounded-xl border border-hairline bg-canvas/40 p-4 text-sm">
             <div className="flex justify-between gap-4">
               <dt className="text-ink-muted">Pickup area</dt>
-              <dd className="text-right font-medium text-ink">{ride.pickupAreaLabel}</dd>
+              <dd className="text-right font-medium text-ink">{pickupDisplay}</dd>
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-ink-muted">Destination</dt>
@@ -117,64 +269,151 @@ export function CustomerActiveRideFlow({
           </dl>
 
           <div className="mt-4 space-y-3">
-            <NoticeBanner tone="warning" title="One counteroffer maximum">
-              No additional counteroffer rounds or in-app chat are permitted. Either accept this fare or decline to close the request.
+            <NoticeBanner tone="success" title="Privacy active">
+              <span className="inline-flex items-center gap-1.5">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-status-success" aria-hidden="true" />
+                Exact pickup coordinates, pickup note, and phone remain hidden until mutual agreement.
+              </span>
             </NoticeBanner>
-            <NoticeBanner tone="success" title="Exact pickup still protected">
-              Your exact pickup point and phone number remain masked until you accept.
-            </NoticeBanner>
-            {actionNotice && (
-              <NoticeBanner tone="info" title="Backend action pending">
-                {actionNotice}
-              </NoticeBanner>
-            )}
           </div>
 
-          <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-between">
+          <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-end">
             <Button
               variant="outline-danger"
               size="lg"
-              onClick={() => setDeclineOpen(true)}
+              disabled={busy}
+              onClick={() => setCancelOpen(true)}
             >
-              Decline &amp; close request
-            </Button>
-            <Button
-              variant="accent"
-              size="lg"
-              onClick={() => {
-                if (onAcceptCounteroffer) {
-                  onAcceptCounteroffer();
-                } else {
-                  setActionNotice(
-                    'Counteroffer acceptance binds to the atomic public.accept_ride_offer() RPC in Stage 3.'
-                  );
-                }
-              }}
-            >
-              <span>Accept counteroffer</span>
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              Cancel request
             </Button>
           </div>
         </SurfaceCard>
 
-        <ConfirmDialog
-          open={declineOpen}
-          onClose={() => setDeclineOpen(false)}
-          onConfirm={() => {
-            setDeclineOpen(false);
-            if (onDeclineCounteroffer) {
-              onDeclineCounteroffer();
-            } else {
-              setActionNotice(
-                'Declining a counteroffer requires the Stage 3 offer-response endpoint.'
-              );
-            }
-          }}
-          title="Decline this counteroffer?"
-          description="Declining closes this ride request without a match or fare agreement."
-          confirmLabel="Decline request"
-          confirmVariant="danger"
-        />
+        {cancelModal}
+      </div>
+    );
+  }
+
+  // C07 — Rider Counteroffer Review (Declining a counteroffer MUST NOT cancel the ride request)
+  if (stage === 'C07') {
+    return (
+      <div className="mx-auto max-w-2xl space-y-5">
+        <section className="rounded-2xl bg-brand-navy p-5 text-white sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold tracking-wider text-brand-amber uppercase">
+              Rider Counteroffer · 1× Final Round
+            </span>
+            <StatusTag tone="warning">
+              {pendingOffers.length} pending {pendingOffers.length === 1 ? 'offer' : 'offers'}
+            </StatusTag>
+          </div>
+          <h1 className="mt-2 text-2xl font-bold tracking-tight text-balance">
+            A rider suggested a different fare.
+          </h1>
+          <p className="mt-1.5 text-sm text-white/80">
+            Accepting creates an immediate confirmed fare agreement. Declining a counteroffer only declines that rider&apos;s offer — your ride request stays open for other nearby riders.
+          </p>
+        </section>
+
+        {actionError && (
+          <NoticeBanner tone="danger" title="Action failed">
+            {actionError}
+          </NoticeBanner>
+        )}
+        {actionSuccess && (
+          <NoticeBanner tone="success" title="Updated">
+            {actionSuccess}
+          </NoticeBanner>
+        )}
+
+        <SurfaceCard kicker="Route & Your Original Proposal" title={`${pickupDisplay} → ${ride.destinationLabel}`}>
+          <div className="flex items-center justify-between rounded-xl border border-hairline bg-canvas/60 p-4">
+            <div>
+              <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+                Your original proposal
+              </p>
+              <p className="mt-1 text-2xl font-bold text-ink tabular-nums">
+                {formatNaira(proposedFare)}
+              </p>
+            </div>
+            {onRefresh && (
+              <Button variant="secondary" size="sm" onClick={onRefresh} disabled={busy}>
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Refresh</span>
+              </Button>
+            )}
+          </div>
+
+          <div className="mt-4 space-y-3">
+            {pendingOffers.map((offer) => (
+              <div
+                key={offer.offerId}
+                className="rounded-xl border border-status-warning-border bg-status-warning-soft p-4"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="text-[11px] font-semibold tracking-wider text-status-warning uppercase">
+                      Counteroffer from {offer.riderFirstName}
+                    </p>
+                    <p className="mt-1 text-2xl font-bold text-brand-navy tabular-nums">
+                      {formatNaira(offer.proposedFareNgn)}
+                    </p>
+                    {offer.bikeSummary && (
+                      <p className="mt-0.5 text-xs text-ink-muted">
+                        Okada · {offer.bikeSummary}
+                      </p>
+                    )}
+                    {offer.note && (
+                      <p className="mt-1.5 text-xs text-ink">
+                        Note: &ldquo;{offer.note}&rdquo;
+                      </p>
+                    )}
+                  </div>
+                  <StatusTag tone="warning">1× Counteroffer</StatusTag>
+                </div>
+
+                <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:justify-end">
+                  <Button
+                    variant="secondary"
+                    size="md"
+                    disabled={busy}
+                    onClick={() => onDeclineCounteroffer(offer.offerId)}
+                  >
+                    Decline counteroffer (keep searching)
+                  </Button>
+                  <Button
+                    variant="accent"
+                    size="md"
+                    disabled={busy}
+                    onClick={() => onAcceptCounteroffer(offer.offerId)}
+                  >
+                    <span>Accept {formatNaira(offer.proposedFareNgn)}</span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-4 space-y-3">
+            <NoticeBanner tone="success" title="Exact pickup still protected">
+              Your exact pickup point and phone number remain masked until you accept an offer.
+            </NoticeBanner>
+          </div>
+
+          <div className="mt-5 flex justify-end border-t border-hairline pt-4">
+            <Button
+              variant="outline-danger"
+              size="sm"
+              disabled={busy}
+              onClick={() => setCancelOpen(true)}
+            >
+              Cancel entire ride request
+            </Button>
+          </div>
+        </SurfaceCard>
+
+        {cancelModal}
       </div>
     );
   }
@@ -194,13 +433,18 @@ export function CustomerActiveRideFlow({
             It&apos;s a confirmed okada ride.
           </h1>
           <p className="mt-1.5 text-sm text-white/90">
-            Both you and your approved rider confirmed the fare. Your exact pickup details are now shared with your matched rider.
+            Both you and your approved rider confirmed the fare. Your exact pickup details are now unlocked for your matched rider.
           </p>
         </section>
 
+        {actionError && (
+          <NoticeBanner tone="danger" title="Action failed">
+            {actionError}
+          </NoticeBanner>
+        )}
+
         <SurfaceCard>
           <div className="space-y-5">
-            {/* Mutual Agreement Bar */}
             <div className="grid grid-cols-3 items-center rounded-xl border border-status-success-border bg-status-success-soft px-4 py-3 text-center text-xs font-semibold text-status-success">
               <span>YOU</span>
               <span className="rounded-md bg-status-success px-2 py-1 text-white">
@@ -225,7 +469,7 @@ export function CustomerActiveRideFlow({
 
             {ride.matchedRider && (
               <div className="rounded-xl border border-hairline p-4">
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
                       Matched Approved Rider
@@ -235,15 +479,22 @@ export function CustomerActiveRideFlow({
                     </p>
                     <p className="text-xs text-ink-muted">
                       Okada
-                      {ride.matchedRider.plateNumber
-                        ? ` · ${ride.matchedRider.plateNumber}`
-                        : ''}
-                      {ride.matchedRider.bikeColor
-                        ? ` · ${ride.matchedRider.bikeColor}`
-                        : ''}
+                      {ride.matchedRider.plateNumber ? ` · ${ride.matchedRider.plateNumber}` : ''}
+                      {ride.matchedRider.bikeModel ? ` · ${ride.matchedRider.bikeModel}` : ''}
+                      {ride.matchedRider.bikeColor ? ` · ${ride.matchedRider.bikeColor}` : ''}
                     </p>
                   </div>
-                  <StatusTag tone="success">Approved rider</StatusTag>
+                  {matchedPhone ? (
+                    <a
+                      href={`tel:${matchedPhone}`}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3.5 text-xs font-semibold text-brand-navy hover:bg-canvas"
+                    >
+                      <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Call {matchedPhone}</span>
+                    </a>
+                  ) : (
+                    <StatusTag tone="success">Approved rider</StatusTag>
+                  )}
                 </div>
               </div>
             )}
@@ -251,15 +502,11 @@ export function CustomerActiveRideFlow({
             <dl className="space-y-2.5 text-sm">
               <div className="flex justify-between gap-4 border-b border-hairline pb-2.5">
                 <dt className="text-ink-muted">Exact pickup (unlocked)</dt>
-                <dd className="text-right font-medium text-ink">
-                  {ride.exactPickupNote ?? ride.pickupAreaLabel}
-                </dd>
+                <dd className="text-right font-medium text-ink">{exactPickupDisplay}</dd>
               </div>
               <div className="flex justify-between gap-4">
                 <dt className="text-ink-muted">Destination</dt>
-                <dd className="text-right font-medium text-ink">
-                  {ride.destinationLabel}
-                </dd>
+                <dd className="text-right font-medium text-ink">{ride.destinationLabel}</dd>
               </div>
             </dl>
 
@@ -267,17 +514,28 @@ export function CustomerActiveRideFlow({
               Arrange payment directly at the end of the trip. ZOGBEM does not process or verify payments.
             </NoticeBanner>
 
-            <Button
-              variant="accent"
-              size="lg"
-              fullWidth
-              onClick={onProceedToTracking ?? onReturnHome}
-            >
-              <span>Track rider arrival</span>
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </Button>
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:justify-between">
+              <Button
+                variant="outline-danger"
+                size="md"
+                disabled={busy}
+                onClick={() => setCancelOpen(true)}
+              >
+                Cancel before pickup
+              </Button>
+              <Button
+                variant="accent"
+                size="lg"
+                onClick={onProceedToTracking ?? onRefresh ?? onReturnHome}
+              >
+                <span>Track rider arrival</span>
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </div>
           </div>
         </SurfaceCard>
+
+        {cancelModal}
       </div>
     );
   }
@@ -292,13 +550,37 @@ export function CustomerActiveRideFlow({
           tone="navy"
           title="Your rider is heading to pickup"
           subtitle="Stay near your confirmed pickup point. The trip has not started yet."
-          rightSlot={<StatusTag tone="success">Confirmed ride</StatusTag>}
+          rightSlot={
+            <div className="flex items-center gap-2">
+              <StatusTag tone="success">En route</StatusTag>
+              {onRefresh && (
+                <Button variant="secondary" size="sm" onClick={onRefresh} disabled={busy}>
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+          }
         />
+
+        {actionError && (
+          <NoticeBanner tone="danger" title="Action failed">
+            {actionError}
+          </NoticeBanner>
+        )}
 
         <SurfaceCard padded={false} className="overflow-hidden p-3">
           <PilotMapShell
             heightClass="h-56 sm:h-64"
-            caption="Pickup area context in Ilorin. Your matched rider now has access to your pickup note."
+            pinPosition={
+              ride.pickupLatitude !== null &&
+              ride.pickupLatitude !== undefined &&
+              ride.pickupLongitude !== null &&
+              ride.pickupLongitude !== undefined
+                ? [ride.pickupLatitude, ride.pickupLongitude]
+                : null
+            }
+            pinLabel="Confirmed pickup"
+            caption="Confirmed pickup point in Ilorin. Your matched rider now has access to your pickup coordinates and note."
           />
         </SurfaceCard>
 
@@ -321,12 +603,14 @@ export function CustomerActiveRideFlow({
                     {ride.matchedRider.firstName}
                   </p>
                   <p className="text-xs text-ink-muted">
-                    Okada {ride.matchedRider.plateNumber ? `· ${ride.matchedRider.plateNumber}` : ''}
+                    Okada
+                    {ride.matchedRider.plateNumber ? ` · ${ride.matchedRider.plateNumber}` : ''}
+                    {ride.matchedRider.bikeColor ? ` · ${ride.matchedRider.bikeColor}` : ''}
                   </p>
                 </div>
-                {ride.matchedRider.contactPhone && (
+                {matchedPhone && (
                   <a
-                    href={`tel:${ride.matchedRider.contactPhone}`}
+                    href={`tel:${matchedPhone}`}
                     className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3.5 text-xs font-semibold text-brand-navy hover:bg-canvas"
                   >
                     <Phone className="h-3.5 w-3.5" aria-hidden="true" />
@@ -337,10 +621,23 @@ export function CustomerActiveRideFlow({
             )}
 
             <NoticeBanner tone="info" title="Next: rider marks arrival">
-              Your rider will confirm arrival when they reach the pickup point. Only approved riders can advance pickup arrival and trip start states.
+              Your rider will confirm arrival when they reach the pickup point. Only your matched rider can advance arrival and trip start states.
             </NoticeBanner>
+
+            <div className="flex justify-end">
+              <Button
+                variant="outline-danger"
+                size="sm"
+                disabled={busy}
+                onClick={() => setCancelOpen(true)}
+              >
+                Cancel before pickup
+              </Button>
+            </div>
           </div>
         </SurfaceCard>
+
+        {cancelModal}
       </div>
     );
   }
@@ -354,9 +651,15 @@ export function CustomerActiveRideFlow({
           totalSteps={4}
           tone="success"
           title="Your rider has arrived at pickup"
-          subtitle="Meet your matched rider and verify the okada details before starting."
+          subtitle="Meet your matched rider and verify the okada plate and color before starting."
           rightSlot={<StatusTag tone="warning">Trip not started</StatusTag>}
         />
+
+        {actionError && (
+          <NoticeBanner tone="danger" title="Action failed">
+            {actionError}
+          </NoticeBanner>
+        )}
 
         <SurfaceCard>
           <div className="space-y-4">
@@ -364,15 +667,13 @@ export function CustomerActiveRideFlow({
               <p className="text-xs font-semibold tracking-wider text-status-success uppercase">
                 Confirm Pickup Details
               </p>
-              <p className="mt-1 text-sm font-medium text-ink">
-                {ride.exactPickupNote ?? ride.pickupAreaLabel}
-              </p>
+              <p className="mt-1 text-sm font-medium text-ink">{exactPickupDisplay}</p>
               <p className="mt-1 text-xs text-ink-muted">
                 Destination: {ride.destinationLabel}
               </p>
             </div>
 
-            <div className="flex items-center justify-between rounded-xl border border-hairline p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline p-4">
               <div>
                 <p className="text-xs text-ink-muted">Agreed fare (locked)</p>
                 <p className="text-xl font-bold text-brand-navy tabular-nums">
@@ -386,7 +687,17 @@ export function CustomerActiveRideFlow({
                   </p>
                   <p className="text-xs text-ink-muted">
                     {ride.matchedRider.plateNumber ?? 'Okada'}
+                    {ride.matchedRider.bikeColor ? ` · ${ride.matchedRider.bikeColor}` : ''}
                   </p>
+                  {matchedPhone && (
+                    <a
+                      href={`tel:${matchedPhone}`}
+                      className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-brand-navy underline"
+                    >
+                      <Phone className="h-3 w-3" aria-hidden="true" />
+                      <span>{matchedPhone}</span>
+                    </a>
+                  )}
                 </div>
               )}
             </div>
@@ -394,13 +705,26 @@ export function CustomerActiveRideFlow({
             <NoticeBanner tone="warning" title="Trip starts separately">
               The trip begins only once you and your rider confirm readiness at the pickup point. Your agreed fare will not change during the ride.
             </NoticeBanner>
+
+            <div className="flex justify-end">
+              <Button
+                variant="outline-danger"
+                size="sm"
+                disabled={busy}
+                onClick={() => setCancelOpen(true)}
+              >
+                Cancel before trip starts
+              </Button>
+            </div>
           </div>
         </SurfaceCard>
+
+        {cancelModal}
       </div>
     );
   }
 
-  // C11 — Trip in Progress (03 / 04)
+  // C11 — Trip in Progress (03 / 04) — Ordinary cancellation BLOCKED; private problem report available
   if (stage === 'C11') {
     return (
       <div className="mx-auto max-w-2xl space-y-5">
@@ -412,6 +736,12 @@ export function CustomerActiveRideFlow({
           subtitle="Your fare stays locked at the mutually agreed amount."
           rightSlot={<StatusTag tone="navy">In progress</StatusTag>}
         />
+
+        {actionError && (
+          <NoticeBanner tone="danger" title="Action failed">
+            {actionError}
+          </NoticeBanner>
+        )}
 
         <SurfaceCard>
           <div className="space-y-5">
@@ -456,8 +786,81 @@ export function CustomerActiveRideFlow({
             </dl>
 
             <NoticeBanner tone="info" title="Destination completion">
-              Your rider will confirm completion upon arriving at the agreed destination. Settle the agreed cash fare directly afterward.
+              Ordinary cancellation is closed once the trip is underway. Your rider will confirm completion upon arriving at the agreed destination, and you settle the agreed cash fare directly afterward.
             </NoticeBanner>
+
+            {reportSubmitted && (
+              <NoticeBanner tone="success" title="Private problem report submitted">
+                Your incident report has been recorded privately for ZOGBEM operations review.
+              </NoticeBanner>
+            )}
+
+            <div className="border-t border-hairline pt-4">
+              {!reportOpen ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setReportOpen(true)}
+                >
+                  <AlertTriangle className="h-4 w-4 text-status-warning" aria-hidden="true" />
+                  <span>Report a problem privately</span>
+                </Button>
+              ) : (
+                <div className="space-y-3 rounded-xl border border-status-warning-border bg-status-warning-soft/50 p-4">
+                  <p className="text-sm font-semibold text-ink">
+                    Private trip problem report
+                  </p>
+                  <p className="text-xs text-ink-muted">
+                    Visible only to you and ZOGBEM administrators. Not shared publicly.
+                  </p>
+                  <select
+                    aria-label="Problem category"
+                    value={reportCategory}
+                    onChange={(e) =>
+                      setReportCategory(e.target.value as TripProblemCategory)
+                    }
+                    className="min-h-[42px] w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-ink"
+                  >
+                    {PROBLEM_CATEGORIES.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                  <textarea
+                    rows={3}
+                    maxLength={1000}
+                    value={reportDescription}
+                    onChange={(e) => {
+                      setReportDescription(e.target.value);
+                      setReportError(null);
+                    }}
+                    placeholder="Describe what happened (minimum 10 characters)..."
+                    className="w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-sm text-ink"
+                  />
+                  {reportError && (
+                    <p className="text-xs font-medium text-status-danger">{reportError}</p>
+                  )}
+                  <div className="flex justify-end gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setReportOpen(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={busy}
+                      onClick={handleSubmitReport}
+                    >
+                      Submit private report
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </SurfaceCard>
       </div>
@@ -477,14 +880,18 @@ export function CustomerActiveRideFlow({
           rightSlot={<StatusTag tone="success">Completed</StatusTag>}
         />
 
+        {actionSuccess && (
+          <NoticeBanner tone="success" title="Saved">
+            {actionSuccess}
+          </NoticeBanner>
+        )}
+
         <SurfaceCard kicker="Trip Summary" title="Completed journey">
           <div className="space-y-4">
             <dl className="space-y-2.5 text-sm">
               <div className="flex justify-between gap-4 border-b border-hairline pb-2.5">
                 <dt className="text-ink-muted">Pickup</dt>
-                <dd className="text-right font-medium text-ink">
-                  {ride.exactPickupNote ?? ride.pickupAreaLabel}
-                </dd>
+                <dd className="text-right font-medium text-ink">{exactPickupDisplay}</dd>
               </div>
               <div className="flex justify-between gap-4 border-b border-hairline pb-2.5">
                 <dt className="text-ink-muted">Destination</dt>
@@ -516,7 +923,7 @@ export function CustomerActiveRideFlow({
               <Button variant="secondary" size="lg" onClick={onReturnHome}>
                 Return home
               </Button>
-              {!ride.feedbackSubmitted && onOpenFeedback && (
+              {!feedbackDone && onOpenFeedback && (
                 <Button variant="accent" size="lg" onClick={onOpenFeedback}>
                   <span>Share trip feedback</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -595,9 +1002,9 @@ export function CustomerActiveRideFlow({
               </p>
             </div>
 
-            {actionNotice && (
-              <NoticeBanner tone="warning" title="Feedback submission pending">
-                {actionNotice}
+            {actionError && (
+              <NoticeBanner tone="danger" title="Feedback could not be submitted">
+                {actionError}
               </NoticeBanner>
             )}
 
@@ -608,18 +1015,10 @@ export function CustomerActiveRideFlow({
               <Button
                 variant="accent"
                 size="lg"
-                disabled={rating < 1}
-                onClick={() => {
-                  if (onSubmitFeedback) {
-                    onSubmitFeedback(rating, comment.trim());
-                  } else {
-                    setActionNotice(
-                      'Persisting post-trip feedback requires the Stage 3 feedback endpoint.'
-                    );
-                  }
-                }}
+                disabled={rating < 1 || busy}
+                onClick={() => onSubmitFeedback(rating, comment.trim())}
               >
-                Submit feedback
+                {busy ? 'Submitting...' : 'Submit feedback'}
               </Button>
             </div>
           </div>
@@ -666,7 +1065,7 @@ export function CustomerActiveRideFlow({
         <dl className="space-y-2.5 text-sm">
           <div className="flex justify-between gap-4 border-b border-hairline pb-2.5">
             <dt className="text-ink-muted">Pickup area</dt>
-            <dd className="text-right font-medium text-ink">{ride.pickupAreaLabel}</dd>
+            <dd className="text-right font-medium text-ink">{pickupDisplay}</dd>
           </div>
           <div className="flex justify-between gap-4 border-b border-hairline pb-2.5">
             <dt className="text-ink-muted">Destination</dt>
@@ -675,7 +1074,7 @@ export function CustomerActiveRideFlow({
           <div className="flex justify-between gap-4">
             <dt className="text-ink-muted">Proposed fare</dt>
             <dd className="font-semibold text-ink tabular-nums">
-              {formatNaira(ride.customerProposedFareNgn)}
+              {formatNaira(proposedFare)}
             </dd>
           </div>
         </dl>

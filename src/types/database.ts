@@ -88,6 +88,19 @@ export interface InvitationRecord {
   updated_at: string;
 }
 
+export type RiderAvailabilityStatus = 'offline' | 'free' | 'busy';
+export type OfferKind = 'accept_original' | 'counteroffer' | 'customer_proposal';
+export type TripProblemReportStatus = 'open' | 'reviewing' | 'resolved';
+export type TripProblemCategory =
+  | 'safety_concern'
+  | 'fare_dispute'
+  | 'pickup_issue'
+  | 'route_issue'
+  | 'rider_no_show'
+  | 'customer_no_show'
+  | 'stuck_trip'
+  | 'other';
+
 export interface RiderRecord {
   profile_id: string;
   invitation_id: string | null;
@@ -101,7 +114,15 @@ export interface RiderRecord {
   plate_number: string | null;
   bike_model: string | null;
   bike_color: string | null;
+  availability_status: RiderAvailabilityStatus;
   is_online: boolean;
+  free_expires_at: string | null;
+  current_latitude: number | null;
+  current_longitude: number | null;
+  location_accuracy_m: number | null;
+  location_updated_at: string | null;
+  location_zone_id: string | null;
+  requires_fresh_location_for_free: boolean;
   last_seen_at: string | null;
   contact_verification_channel: RiderContactVerificationChannel;
   email_verified_at: string | null;
@@ -276,10 +297,14 @@ export interface RideRequestRecord {
   customer_id: string;
   pilot_area_code: string;
   vehicle_type: 'okada';
-  pickup_landmark_id: string;
+  pickup_landmark_id: string | null;
   dropoff_landmark_id: string;
   pickup_zone_id: string;
   dropoff_zone_id: string;
+  pickup_latitude: number | null;
+  pickup_longitude: number | null;
+  pickup_accuracy_m: number | null;
+  pickup_area_label: string | null;
   pickup_note: string | null;
   dropoff_note: string | null;
   proposed_fare_ngn: number;
@@ -291,6 +316,15 @@ export interface RideRequestRecord {
   matched_rider_id: string | null;
   customer_agreed_at: string | null;
   rider_agreed_at: string | null;
+  search_radius_m: number;
+  matching_stage: number;
+  last_dispatched_at: string | null;
+  rider_en_route_at: string | null;
+  arrived_at: string | null;
+  trip_started_at: string | null;
+  completed_at: string | null;
+  cancelled_at: string | null;
+  expired_at: string | null;
   cancelled_by_role: AppRole | null;
   cancellation_reason: string | null;
   expires_at: string;
@@ -303,10 +337,12 @@ export interface OfferRecord {
   ride_request_id: string;
   rider_id: string;
   actor_type: OfferActorType;
+  offer_kind: OfferKind;
   proposed_fare_ngn: number;
   note: string | null;
   status: OfferStatus;
   parent_offer_id: string | null;
+  idempotency_key: string | null;
   expires_at: string;
   responded_at: string | null;
   created_at: string;
@@ -318,6 +354,9 @@ export interface RequestNotificationRecord {
   ride_request_id: string;
   rider_id: string;
   status: NotificationStatus;
+  distance_km: number | null;
+  matching_stage: number;
+  search_radius_m: number;
   sent_at: string | null;
   viewed_at: string | null;
   responded_at: string | null;
@@ -347,6 +386,22 @@ export interface FeedbackRecord {
   rating: number;
   comment: string | null;
   created_at: string;
+}
+
+export interface TripProblemReportRecord {
+  id: string;
+  ride_request_id: string;
+  reporter_role: 'customer' | 'rider';
+  reporter_customer_id: string | null;
+  reporter_user_id: string | null;
+  category: TripProblemCategory;
+  description: string;
+  status: TripProblemReportStatus;
+  admin_notes: string | null;
+  resolved_by_admin_id: string | null;
+  resolved_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface AdminAuditLogRecord {

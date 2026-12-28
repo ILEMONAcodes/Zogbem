@@ -1,10 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowRight,
-  Clock,
   Compass,
+  Loader2,
   MapPin,
   Navigation,
   Search,
@@ -15,7 +15,6 @@ import { BRAND_CONFIG } from '@/config/brand';
 import { PilotMapShell } from '@/components/map/PilotMapShell';
 import { BottomSheet } from '@/components/ui/BottomSheet';
 import { Button } from '@/components/ui/Button';
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { FareInput } from '@/components/ui/FareInput';
 import { FormField } from '@/components/ui/FormField';
@@ -27,6 +26,7 @@ import {
   formatNaira,
   type CustomerDestinationOption,
   type CustomerDiscoveryStep,
+  type CustomerFareGuidanceBand,
   type CustomerRideDraft,
 } from '@/components/customer/types';
 
@@ -39,7 +39,8 @@ interface CustomerDiscoveryFlowProps {
   sessionAuthenticated: boolean;
   verifiedDestinations: CustomerDestinationOption[];
   onStartSessionPrompt: () => void;
-  onCancelPendingRequest?: () => void;
+  onSubmitRequest: (draft: CustomerRideDraft) => Promise<{ ok: boolean; error?: string }>;
+  submittingRequest?: boolean;
 }
 
 export function CustomerDiscoveryFlow({
@@ -51,16 +52,24 @@ export function CustomerDiscoveryFlow({
   sessionAuthenticated,
   verifiedDestinations,
   onStartSessionPrompt,
-  onCancelPendingRequest,
+  onSubmitRequest,
+  submittingRequest = false,
 }: CustomerDiscoveryFlowProps) {
   const [destinationSearch, setDestinationSearch] = useState('');
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [fareError, setFareError] = useState<string | null>(null);
-  const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
-  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+  const [guidanceLoading, setGuidanceLoading] = useState(false);
+  const [guidanceError, setGuidanceError] = useState<string | null>(null);
+  const [fareGuidanceRequired, setFareGuidanceRequired] = useState(true);
+  const [pickupZoneLabel, setPickupZoneLabel] = useState<string | null>(null);
+
+  const selectedPickupLandmark = draft.pickupLandmarkId
+    ? verifiedDestinations.find((d) => d.id === draft.pickupLandmarkId) ?? null
+    : null;
 
   const pickupDisplay =
     draft.pickupNote.trim() ||
+    selectedPickupLandmark?.name ||
     (draft.pickupCoords
       ? `Pin set (${draft.pickupCoords[0].toFixed(4)}, ${draft.pickupCoords[1].toFixed(4)})`
       : '');
@@ -75,10 +84,95 @@ export function CustomerDiscoveryFlow({
     );
   });
 
+  // Fetch real directional fare guidance & validate active-zone coverage on C04
+  useEffect(() => {
+    if (step !== 'C04' || !draft.destination) {
+      return;
+    }
+    if (!draft.pickupCoords && !draft.pickupLandmarkId) {
+      return;
+    }
+
+    let cancelled = false;
+    async function loadGuidance() {
+      setGuidanceLoading(true);
+      setGuidanceError(null);
+      try {
+        const res = await fetch('/api/customer/fare-guidance', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'ZOGBEM',
+          },
+          body: JSON.stringify({
+            pickupLatitude: draft.pickupCoords ? draft.pickupCoords[0] : undefined,
+            pickupLongitude: draft.pickupCoords ? draft.pickupCoords[1] : undefined,
+            pickupLandmarkId: draft.pickupLandmarkId ?? undefined,
+            destinationLandmarkId: draft.destination!.id,
+          }),
+        });
+        const data = await res.json();
+        if (cancelled) return;
+
+        if (!res.ok) {
+          setPickupZoneLabel(null);
+          onDraftChange((prev) => ({ ...prev, guidance: null }));
+          setGuidanceError(
+            data.error || 'Pickup location could not be validated inside an active Ilorin service zone.'
+          );
+          return;
+        }
+
+        setPickupZoneLabel(data.pickupZone?.name ?? null);
+        setFareGuidanceRequired(
+          typeof data.fareGuidanceRequired === 'boolean'
+            ? data.fareGuidanceRequired
+            : true
+        );
+        const guidance: CustomerFareGuidanceBand | null = data.guidance
+          ? {
+              minFareNgn: data.guidance.minFareNgn,
+              recommendedFareNgn: data.guidance.recommendedFareNgn,
+              maxFareNgn: data.guidance.maxFareNgn,
+              source: data.guidance.source,
+              directionLabel: data.guidance.directionLabel,
+            }
+          : null;
+
+        onDraftChange((prev) => ({
+          ...prev,
+          guidance,
+          proposedFareNgn:
+            prev.proposedFareNgn ||
+            (guidance ? String(guidance.recommendedFareNgn) : ''),
+        }));
+      } catch {
+        if (!cancelled) {
+          setGuidanceError('Network error while retrieving directional fare guidance.');
+        }
+      } finally {
+        if (!cancelled) {
+          setGuidanceLoading(false);
+        }
+      }
+    }
+
+    loadGuidance();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    step,
+    draft.destination?.id,
+    draft.pickupLandmarkId,
+    draft.pickupCoords?.[0],
+    draft.pickupCoords?.[1],
+  ]);
+
   function handleConfirmPickup() {
-    if (!draft.pickupCoords && !draft.pickupNote.trim()) {
+    if (!draft.pickupCoords && !draft.pickupLandmarkId) {
       setGpsError(
-        'Place a pin on the Ilorin map or enter a clear pickup description to continue.'
+        'Place a pin on the Ilorin map, use GPS locate, or select a verified pickup landmark to continue.'
       );
       return;
     }
@@ -87,24 +181,32 @@ export function CustomerDiscoveryFlow({
     onStepChange('C03');
   }
 
-  function handleValidateAndSubmitProposal() {
+  async function handleValidateAndSubmitProposal() {
+    if (!draft.destination) {
+      setFareError('Select a verified Ilorin destination before sending your request.');
+      return;
+    }
+    if (!draft.pickupCoords && !draft.pickupLandmarkId) {
+      setFareError('Set a pickup point or select a verified pickup landmark first.');
+      return;
+    }
     const parsed = Number.parseInt(draft.proposedFareNgn, 10);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
+    if (!Number.isFinite(parsed) || parsed <= 0 || String(parsed) !== draft.proposedFareNgn.trim()) {
       setFareError('Enter a whole fare amount above ₦0 in Nigerian Naira.');
       return;
     }
     setFareError(null);
-    // Honest backend boundary: Stage 2 ride-request creation API is not implemented yet.
-    setSubmissionNotice(
-      'Ride request submission requires the Stage 2 server-validated ride-request API and verified Ilorin landmarks. No request was created in the database.'
-    );
+
+    const result = await onSubmitRequest(draft);
+    if (!result.ok) {
+      setFareError(result.error || 'Could not submit ride request.');
+    }
   }
 
-  // C01 — Home / Discovery (Full-bleed mobile map + bottom sheet; 60/40 split on desktop)
+  // C01 — Home / Discovery
   if (step === 'C01') {
     return (
       <div className="grid grid-cols-1 gap-4 md:grid-cols-12 md:items-start md:gap-6">
-        {/* Map Region */}
         <div className="md:col-span-7">
           <div className="relative overflow-hidden rounded-2xl border border-hairline bg-surface p-2 sm:p-3">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
@@ -124,17 +226,20 @@ export function CustomerDiscoveryFlow({
               pinPosition={draft.pickupCoords}
               onPinChange={(coords) => {
                 setGpsError(null);
-                onDraftChange((prev) => ({ ...prev, pickupCoords: coords }));
+                onDraftChange((prev) => ({
+                  ...prev,
+                  pickupCoords: coords,
+                  pickupLandmarkId: null,
+                }));
               }}
               showLocateControl
               onLocateError={setGpsError}
-              caption="General Ilorin viewport. Only administrator-verified landmarks are plotted once configured."
+              caption="Tap or drag to place your pickup pin inside an active Ilorin service zone."
             />
           </div>
         </div>
 
-        {/* Bottom Sheet / Side Panel */}
-        <div className="-mt-6 relative z-10 md:col-span-5 md:mt-0">
+        <div className="relative z-10 -mt-6 md:col-span-5 md:mt-0">
           <BottomSheet
             footer={
               <Button
@@ -161,7 +266,6 @@ export function CustomerDiscoveryFlow({
                 </p>
               </div>
 
-              {/* Interactive Location Selector Rows */}
               <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-canvas/40">
                 <button
                   type="button"
@@ -176,7 +280,7 @@ export function CustomerDiscoveryFlow({
                       Pickup location
                     </p>
                     <p className="truncate text-sm font-medium text-ink">
-                      {pickupDisplay || 'Pin on map or describe pickup'}
+                      {pickupDisplay || 'Pin on map or select pickup landmark'}
                     </p>
                   </div>
                   <ArrowRight className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
@@ -204,7 +308,6 @@ export function CustomerDiscoveryFlow({
                 </button>
               </div>
 
-              {/* Quick Action Buttons */}
               <div className="flex flex-wrap gap-2">
                 <Button variant="secondary" size="sm" onClick={() => onStepChange('C02')}>
                   <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
@@ -219,14 +322,14 @@ export function CustomerDiscoveryFlow({
               {!sessionAuthenticated && (
                 <NoticeBanner
                   tone="info"
-                  title="Anonymous guest session ready"
+                  title="Guest session starts automatically"
                   action={
                     <Button variant="secondary" size="sm" onClick={onStartSessionPrompt}>
-                      Manage
+                      Profile
                     </Button>
                   }
                 >
-                  You can browse as a guest or activate your private anonymous session in Profile before requesting.
+                  You can set up your display name and phone number in Profile, or send a request directly and ZOGBEM will initialize your private guest session automatically.
                 </NoticeBanner>
               )}
 
@@ -242,7 +345,7 @@ export function CustomerDiscoveryFlow({
     );
   }
 
-  // C02 (Refined C02-alt) — Set Your Pickup (Step 01 / 05)
+  // C02 — Set Your Pickup (Step 01 / 05)
   if (step === 'C02') {
     return (
       <div className="mx-auto max-w-5xl space-y-5">
@@ -250,7 +353,7 @@ export function CustomerDiscoveryFlow({
           step={1}
           totalSteps={5}
           title="Set your pickup point"
-          subtitle="Tap or drag the pin within the Ilorin pilot area, or add a clear landmark description."
+          subtitle="Tap or drag the pin inside an active Ilorin service zone, or choose a verified pickup landmark fallback."
           onBack={() => onStepChange('C01')}
           backLabel="Back to home"
           rightSlot={
@@ -269,7 +372,11 @@ export function CustomerDiscoveryFlow({
                 pinPosition={draft.pickupCoords}
                 onPinChange={(coords) => {
                   setGpsError(null);
-                  onDraftChange((prev) => ({ ...prev, pickupCoords: coords }));
+                  onDraftChange((prev) => ({
+                    ...prev,
+                    pickupCoords: coords,
+                    pickupLandmarkId: null,
+                  }));
                 }}
                 pinLabel="Pickup point"
                 showLocateControl
@@ -280,10 +387,7 @@ export function CustomerDiscoveryFlow({
           </div>
 
           <div className="space-y-4 lg:col-span-5">
-            <SurfaceCard
-              kicker="Pickup Details"
-              title="Selected pickup location"
-            >
+            <SurfaceCard kicker="Pickup Details" title="Selected pickup location">
               <div className="space-y-4">
                 <div className="rounded-xl border border-hairline bg-canvas/60 p-3.5">
                   <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
@@ -292,19 +396,59 @@ export function CustomerDiscoveryFlow({
                   <p className="mt-1 font-mono text-sm font-medium text-ink tabular-nums">
                     {draft.pickupCoords
                       ? `${draft.pickupCoords[0].toFixed(5)}, ${draft.pickupCoords[1].toFixed(5)}`
-                      : 'No map pin placed yet'}
+                      : selectedPickupLandmark
+                        ? `Landmark fallback: ${selectedPickupLandmark.name}`
+                        : 'No map pin placed yet'}
                   </p>
                 </div>
 
+                {verifiedDestinations.length > 0 && (
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="pickup-landmark-fallback"
+                      className="block text-sm font-medium text-ink"
+                    >
+                      Or choose a verified pickup landmark (optional)
+                    </label>
+                    <select
+                      id="pickup-landmark-fallback"
+                      value={draft.pickupLandmarkId ?? ''}
+                      onChange={(e) => {
+                        const val = e.target.value || null;
+                        const lm = val
+                          ? verifiedDestinations.find((d) => d.id === val) ?? null
+                          : null;
+                        setGpsError(null);
+                        onDraftChange((prev) => ({
+                          ...prev,
+                          pickupLandmarkId: val,
+                          pickupCoords:
+                            lm && lm.latitude !== undefined && lm.longitude !== undefined
+                              ? [lm.latitude, lm.longitude]
+                              : prev.pickupCoords,
+                        }));
+                      }}
+                      className="min-h-[44px] w-full rounded-xl border border-hairline bg-surface px-3.5 text-sm text-ink focus:border-brand-navy focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-brand-amber"
+                    >
+                      <option value="">Use map pin / GPS coordinates</option>
+                      {verifiedDestinations.map((lm) => (
+                        <option key={lm.id} value={lm.id}>
+                          {lm.name} ({lm.zoneName})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <FormField
                   id="customer-pickup-note"
-                  label="Or enter a pickup description"
+                  label="Pickup description note (unlocked after agreement)"
                   value={draft.pickupNote}
                   onChange={(e) =>
                     onDraftChange((prev) => ({ ...prev, pickupNote: e.target.value }))
                   }
                   placeholder="e.g. Opposite the main gate, beside the pharmacy"
-                  helperText="Helpful when GPS accuracy is limited or you are near a specific entrance."
+                  helperText="Shared with your matched rider only after both parties agree on a fare."
                   maxLength={160}
                   rightSlot={
                     draft.pickupNote ? (
@@ -329,7 +473,7 @@ export function CustomerDiscoveryFlow({
                 )}
 
                 <NoticeBanner tone="success" title="Pickup privacy protection">
-                  Your exact pickup point and phone number are shared with a matched rider only after you both agree on a fare.
+                  Your exact pickup coordinates, pickup note, and phone number are shared with a matched rider only after mutual fare agreement.
                 </NoticeBanner>
 
                 <Button
@@ -399,15 +543,8 @@ export function CustomerDiscoveryFlow({
                 }
                 description={
                   verifiedDestinations.length === 0
-                    ? 'ZOGBEM does not pre-populate fabricated landmarks. Once an administrator publishes verified Ilorin landmarks and the Stage 2 catalog endpoint is connected, selectable destinations will appear here.'
+                    ? 'ZOGBEM does not pre-populate fabricated landmarks. Once an administrator publishes verified Ilorin landmarks, selectable destinations will appear here automatically.'
                     : 'Try a different landmark or service zone keyword.'
-                }
-                action={
-                  verifiedDestinations.length === 0 ? (
-                    <Button variant="secondary" onClick={() => onStepChange('C04')}>
-                      Review Fare Guidance step
-                    </Button>
-                  ) : undefined
                 }
               />
             ) : (
@@ -419,7 +556,11 @@ export function CustomerDiscoveryFlow({
                       key={dest.id}
                       type="button"
                       onClick={() =>
-                        onDraftChange((prev) => ({ ...prev, destination: dest }))
+                        onDraftChange((prev) => ({
+                          ...prev,
+                          destination: dest,
+                          guidance: null,
+                        }))
                       }
                       aria-pressed={selected}
                       className={`flex min-h-[60px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors ${
@@ -485,6 +626,7 @@ export function CustomerDiscoveryFlow({
               </dt>
               <dd className="font-medium text-ink">
                 {pickupDisplay || 'Not set yet'}
+                {pickupZoneLabel ? ` (${pickupZoneLabel})` : ''}
               </dd>
             </div>
             <div className="flex flex-col gap-1 sm:flex-row sm:justify-between">
@@ -500,16 +642,32 @@ export function CustomerDiscoveryFlow({
           </dl>
         </SurfaceCard>
 
-        {/* Indicative Guidance Card */}
+        {guidanceError && (
+          <NoticeBanner tone="danger" title="Outside active pilot coverage">
+            {guidanceError}
+          </NoticeBanner>
+        )}
+
         <section className="rounded-2xl border border-status-warning-border bg-status-warning-soft p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-[11px] font-semibold tracking-wider text-status-warning uppercase">
               Indicative Guidance · Directional NGN
             </p>
-            <StatusTag tone="warning">Guide only</StatusTag>
+            <StatusTag tone="warning">
+              {draft.guidance
+                ? draft.guidance.source === 'route'
+                  ? 'Route guide'
+                  : 'Zone guide'
+                : 'Guide only'}
+            </StatusTag>
           </div>
 
-          {draft.guidance ? (
+          {guidanceLoading ? (
+            <div className="mt-4 flex items-center gap-2 text-sm text-ink-muted">
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              <span>Checking active service zone &amp; directional fare guidance...</span>
+            </div>
+          ) : draft.guidance ? (
             <div className="mt-3 space-y-2">
               <p className="text-3xl font-bold tracking-tight text-brand-navy tabular-nums">
                 {formatNaira(draft.guidance.minFareNgn)} –{' '}
@@ -523,10 +681,12 @@ export function CustomerDiscoveryFlow({
           ) : (
             <div className="mt-3 space-y-1.5">
               <p className="text-base font-semibold text-ink">
-                No published directional fare guidance available yet
+                No published directional fare guidance for this direction yet
               </p>
               <p className="text-sm leading-relaxed text-ink-muted">
-                Directional route and zone fare ranges are retrieved from administrator-configured pricing records. No placeholder or estimated amounts are shown before real guidance records are configured.
+                {fareGuidanceRequired
+                  ? 'Active directional fare guidance is required before submitting a ride request for this route or zone pair. Choose another supported destination.'
+                  : 'You can still propose your own whole Naira fare on the next step. ZOGBEM never invents placeholder fare ranges.'}
               </p>
             </div>
           )}
@@ -540,7 +700,17 @@ export function CustomerDiscoveryFlow({
           <Button variant="secondary" onClick={() => onStepChange('C03')}>
             Change destination
           </Button>
-          <Button variant="accent" size="lg" onClick={() => onStepChange('C05')}>
+          <Button
+            variant="accent"
+            size="lg"
+            disabled={
+              guidanceLoading ||
+              Boolean(guidanceError) ||
+              !draft.destination ||
+              (fareGuidanceRequired && !draft.guidance)
+            }
+            onClick={() => onStepChange('C05')}
+          >
             <span>Propose your fare</span>
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </Button>
@@ -549,203 +719,148 @@ export function CustomerDiscoveryFlow({
     );
   }
 
-  // C05 — Customer Fare Proposal (Step 04 / 05)
-  if (step === 'C05') {
+  // C06 — Request Dispatching & Matching Handoff (Step 05 / 05)
+  if (step === 'C06') {
     return (
       <div className="mx-auto max-w-3xl space-y-5">
         <StepProgressHeader
-          step={4}
+          step={5}
           totalSteps={5}
-          title="Propose your fare"
-          subtitle="Enter the whole Naira amount you want to offer for this okada journey."
-          onBack={() => onStepChange('C04')}
-          backLabel="Back to fare guidance"
+          title="Looking for nearby okada riders"
+          subtitle="Sending your fare proposal to nearby approved riders in expanding distance batches."
+          onBack={() => onStepChange('C05')}
+          backLabel="Edit fare proposal"
         />
 
         <SurfaceCard>
-          <div className="space-y-5">
-            <div className="rounded-xl border border-hairline bg-canvas/60 p-4 text-xs sm:text-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-ink">
-                  {pickupDisplay || 'Pickup not set'} →{' '}
-                  {draft.destination?.name ?? 'Destination not selected'}
-                </span>
-                <span className="text-ink-muted tabular-nums">
-                  {draft.guidance
-                    ? `Guide: ${formatNaira(draft.guidance.minFareNgn)}–${formatNaira(draft.guidance.maxFareNgn)}`
-                    : 'No guidance band loaded'}
-                </span>
-              </div>
-            </div>
-
-            <FareInput
-              id="customer-proposed-fare"
-              label="Your proposed fare (NGN)"
-              value={draft.proposedFareNgn}
-              onChange={(val) => {
-                setFareError(null);
-                setSubmissionNotice(null);
-                onDraftChange((prev) => ({ ...prev, proposedFareNgn: val }));
-              }}
-              placeholder="Enter whole amount"
-              guidanceLabel="Whole Naira · Offline cash"
-              helperText="Check your amount before sending. ZOGBEM does not charge in-app wallets or online payments."
-              error={fareError ?? undefined}
+          <div className="flex flex-col items-center justify-center gap-3 py-8 text-center">
+            <Loader2
+              className="h-8 w-8 animate-spin text-brand-amber"
+              aria-hidden="true"
             />
-
-            {/* 3-Step Negotiation Explainer */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              {[
-                {
-                  num: '01',
-                  title: 'Send proposal',
-                  body: 'Nearby approved riders in Free mode review your offer.',
-                },
-                {
-                  num: '02',
-                  title: 'Accept or 1× counter',
-                  body: 'A rider can accept directly or send a single counteroffer.',
-                },
-                {
-                  num: '03',
-                  title: 'Confirm & pay cash',
-                  body: 'Exact pickup unlocks only after agreement; settle offline.',
-                },
-              ].map((item) => (
-                <div
-                  key={item.num}
-                  className="rounded-xl border border-hairline bg-canvas/40 p-3.5"
-                >
-                  <p className="text-xs font-bold text-brand-amber tabular-nums">
-                    {item.num}
-                  </p>
-                  <p className="mt-1 text-sm font-semibold text-ink">{item.title}</p>
-                  <p className="mt-1 text-xs leading-relaxed text-ink-muted">
-                    {item.body}
-                  </p>
-                </div>
-              ))}
-            </div>
-
-            {submissionNotice && (
-              <NoticeBanner tone="warning" title="Backend ride-request endpoint pending">
-                {submissionNotice}
-              </NoticeBanner>
-            )}
-
-            <NoticeBanner tone="info" title="Offline cash settlement">
-              ZOGBEM does not process payments, wallets, or commissions. Arrange cash payment directly with your rider at the end of the trip.
-            </NoticeBanner>
-
-            <div className="flex flex-col-reverse gap-2.5 border-t border-hairline pt-4 sm:flex-row sm:justify-between">
-              <Button variant="secondary" onClick={() => onStepChange('C04')}>
-                Back to guidance
-              </Button>
-              <Button
-                variant="accent"
-                size="lg"
-                onClick={handleValidateAndSubmitProposal}
-              >
-                <span>Send fare proposal</span>
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </Button>
-            </div>
+            <p className="text-base font-semibold text-ink">
+              Connecting your request to nearby riders
+            </p>
+            <p className="max-w-md text-sm text-ink-muted">
+              Exact pickup coordinates and phone details stay hidden until you and a rider mutually agree on a fare.
+            </p>
           </div>
         </SurfaceCard>
       </div>
     );
   }
 
-  // C06 — Finding a Rider (Step 05 / 05)
-  const proposedInt = Number.parseInt(draft.proposedFareNgn, 10);
+  // C05 — Customer Fare Proposal (Step 04 / 05)
   return (
     <div className="mx-auto max-w-3xl space-y-5">
       <StepProgressHeader
-        step={5}
+        step={4}
         totalSteps={5}
-        title="Finding an approved rider"
-        subtitle="Waiting for a nearby available okada rider to review your fare proposal."
-        rightSlot={<StatusTag tone="warning">No guaranteed match time</StatusTag>}
+        title="Propose your fare"
+        subtitle="Enter the whole Naira amount you want to offer for this okada journey."
+        onBack={() => onStepChange('C04')}
+        backLabel="Back to fare guidance"
       />
 
       <SurfaceCard>
-        <div className="flex flex-col items-center py-4 text-center">
-          <div className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-brand-amber bg-status-warning-soft text-brand-navy">
-            <Clock className="h-7 w-7" aria-hidden="true" />
+        <div className="space-y-5">
+          <div className="rounded-xl border border-hairline bg-canvas/60 p-4 text-xs sm:text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-ink">
+                {pickupDisplay || 'Pickup not set'} →{' '}
+                {draft.destination?.name ?? 'Destination not selected'}
+              </span>
+              <span className="text-ink-muted tabular-nums">
+                {draft.guidance
+                  ? `Guide: ${formatNaira(draft.guidance.minFareNgn)}–${formatNaira(draft.guidance.maxFareNgn)}`
+                  : 'No published guidance band'}
+              </span>
+            </div>
           </div>
-          <h3 className="mt-4 text-lg font-bold text-ink">
-            Request awaiting rider response
-          </h3>
-          <p className="mt-1.5 max-w-md text-sm leading-relaxed text-ink-muted">
-            Match time is not guaranteed. Your exact pickup pin and phone number stay hidden until you and a rider mutually agree on the fare.
-          </p>
-        </div>
 
-        <div className="mt-4 rounded-xl border border-hairline bg-canvas/50 p-4">
-          <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-            Request Summary
-          </p>
-          <dl className="mt-3 space-y-2.5 text-sm">
-            <div className="flex justify-between gap-4">
-              <dt className="text-ink-muted">Pickup area</dt>
-              <dd className="text-right font-medium text-ink">
-                {pickupDisplay || 'Not specified'}
-              </dd>
-            </div>
-            <div className="flex justify-between gap-4">
-              <dt className="text-ink-muted">Destination</dt>
-              <dd className="text-right font-medium text-ink">
-                {draft.destination?.name ?? 'Not specified'}
-              </dd>
-            </div>
-            <div className="flex justify-between gap-4 border-t border-hairline pt-2.5">
-              <dt className="text-ink-muted">Proposed fare</dt>
-              <dd className="font-bold text-brand-navy tabular-nums">
-                {Number.isFinite(proposedInt) && proposedInt > 0
-                  ? formatNaira(proposedInt)
-                  : '—'}
-              </dd>
-            </div>
-          </dl>
-        </div>
+          <FareInput
+            id="customer-proposed-fare"
+            label="Your proposed fare (NGN)"
+            value={draft.proposedFareNgn}
+            onChange={(val) => {
+              setFareError(null);
+              onDraftChange((prev) => ({ ...prev, proposedFareNgn: val }));
+            }}
+            placeholder="Enter whole amount"
+            guidanceLabel="Whole Naira · Offline cash"
+            helperText="Check your amount before sending. ZOGBEM does not charge in-app wallets or online payments."
+            error={fareError ?? undefined}
+          />
 
-        <div className="mt-4 space-y-3">
-          <NoticeBanner tone="warning" title="Mutual agreement required">
-            No trip is confirmed until both parties accept the fare. If a rider sends a counteroffer (maximum one), you will review and decide before anything starts.
-          </NoticeBanner>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {[
+              {
+                num: '01',
+                title: 'Send proposal',
+                body: 'Nearby approved riders in Free mode review your offer in expanding batches.',
+              },
+              {
+                num: '02',
+                title: 'Accept or 1× counter',
+                body: 'A rider can accept directly or send a single counteroffer.',
+              },
+              {
+                num: '03',
+                title: 'Confirm & pay cash',
+                body: 'Exact pickup unlocks only after agreement; settle offline.',
+              },
+            ].map((item) => (
+              <div
+                key={item.num}
+                className="rounded-xl border border-hairline bg-canvas/40 p-3.5"
+              >
+                <p className="text-xs font-bold text-brand-amber tabular-nums">
+                  {item.num}
+                </p>
+                <p className="mt-1 text-sm font-semibold text-ink">{item.title}</p>
+                <p className="mt-1 text-xs leading-relaxed text-ink-muted">
+                  {item.body}
+                </p>
+              </div>
+            ))}
+          </div>
 
-          <NoticeBanner tone="success" title="Privacy active">
+          <NoticeBanner tone="success" title="Pickup privacy active">
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-status-success" aria-hidden="true" />
-              Exact pickup details and contact phone remain protected until agreement.
+              Exact pickup coordinates, notes, and your phone number stay hidden until mutual fare agreement.
             </span>
           </NoticeBanner>
-        </div>
 
-        <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-end">
-          <Button
-            variant="outline-danger"
-            size="lg"
-            onClick={() => setCancelDialogOpen(true)}
-          >
-            Cancel request
-          </Button>
+          <NoticeBanner tone="info" title="Offline cash settlement">
+            ZOGBEM does not process payments, wallets, or commissions. Arrange cash payment directly with your rider at the end of the trip.
+          </NoticeBanner>
+
+          <div className="flex flex-col-reverse gap-2.5 border-t border-hairline pt-4 sm:flex-row sm:justify-between">
+            <Button variant="secondary" onClick={() => onStepChange('C04')}>
+              Back to guidance
+            </Button>
+            <Button
+              variant="accent"
+              size="lg"
+              disabled={submittingRequest}
+              onClick={handleValidateAndSubmitProposal}
+            >
+              {submittingRequest ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  <span>Sending request...</span>
+                </>
+              ) : (
+                <>
+                  <span>Send fare proposal</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </>
+              )}
+            </Button>
+          </div>
         </div>
       </SurfaceCard>
-
-      <ConfirmDialog
-        open={cancelDialogOpen}
-        onClose={() => setCancelDialogOpen(false)}
-        onConfirm={() => {
-          setCancelDialogOpen(false);
-          onCancelPendingRequest?.();
-          onStepChange('C01');
-        }}
-        title="Cancel this ride request?"
-        description="Cancelling closes your request before any fare agreement is formed. No payment obligation applies."
-        confirmLabel="Yes, cancel request"
-        confirmVariant="danger"
-      />
     </div>
   );
 }

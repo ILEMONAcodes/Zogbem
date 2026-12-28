@@ -22,34 +22,191 @@ import {
   formatAdminDateTime,
   formatAdminNaira,
   type AdminAuditRow,
+  type AdminMonitoringBundle,
+  type AdminProblemReportRow,
   type AdminRideRow,
   type AdminSectionId,
 } from '@/components/admin/types';
 
 interface AdminRideMonitoringSectionProps {
-  rides: AdminRideRow[];
+  initialMonitoring: AdminMonitoringBundle | null;
   onRefresh: () => void;
 }
 
+const EMPTY_MONITORING: AdminMonitoringBundle = {
+  rides: [],
+  problemReports: [],
+  riderSupply: {
+    approvedTotal: 0,
+    freeEligible: 0,
+    busy: 0,
+    offline: 0,
+    staleLocation: 0,
+  },
+  metrics: {
+    totalRequests: 0,
+    activeRequests: 0,
+    matchedCount: 0,
+    completedCount: 0,
+    cancelledCount: 0,
+    expiredCount: 0,
+    openReportsCount: 0,
+    avgSecondsToAgreement: null,
+    agreementSampleSize: 0,
+  },
+};
+
 /**
- * A09 — Ride Monitoring with privacy-masked details drawer & vertical lifecycle timeline.
+ * A09 — Live Operational Monitoring:
+ * live rides, matching stage/radius, rider supply & stale GPS counts, pilot metrics
+ * with transparent sample sizes, private problem reports triage, and audited stuck-trip closure.
  */
 export function AdminRideMonitoringSection({
-  rides,
+  initialMonitoring,
   onRefresh,
 }: AdminRideMonitoringSectionProps) {
+  const [monitoring, setMonitoring] = useState<AdminMonitoringBundle>(
+    initialMonitoring ?? EMPTY_MONITORING
+  );
+  const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
   const [selected, setSelected] = useState<AdminRideRow | null>(null);
+  const [selectedReport, setSelectedReport] = useState<AdminProblemReportRow | null>(
+    null
+  );
 
-  const filtered = rides.filter((row) => {
+  // Audited stuck-trip closure state
+  const [closeStatus, setCloseStatus] = useState<'cancelled' | 'expired'>('cancelled');
+  const [closeReason, setCloseReason] = useState('');
+  const [actionBusy, setActionBusy] = useState(false);
+  const [banner, setBanner] = useState<{
+    tone: 'success' | 'danger' | 'warning';
+    title: string;
+    message: string;
+  } | null>(null);
+
+  // Problem report triage state
+  const [reportStatus, setReportStatus] = useState<'reviewing' | 'resolved'>('reviewing');
+  const [reportNotes, setReportNotes] = useState('');
+
+  const fetchMonitoring = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch('/api/admin/monitoring', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.monitoring) {
+        setMonitoring(data.monitoring as AdminMonitoringBundle);
+      }
+      onRefresh();
+    } finally {
+      setLoading(false);
+    }
+  }, [onRefresh]);
+
+  const filtered = monitoring.rides.filter((row) => {
+    if (statusFilter !== 'all' && row.status !== statusFilter) return false;
     const q = search.trim().toLowerCase();
     if (!q) return true;
     return (
-      row.referenceCode.toLowerCase().includes(q) ||
-      row.pickupAreaLabel.toLowerCase().includes(q) ||
-      row.destinationLabel.toLowerCase().includes(q)
+      (row.referenceCode ?? row.id).toLowerCase().includes(q) ||
+      (row.pickupAreaLabel ?? row.pickupLabel).toLowerCase().includes(q) ||
+      row.destinationLabel.toLowerCase().includes(q) ||
+      (row.matchedRiderName ?? '').toLowerCase().includes(q)
     );
   });
+
+  async function handleAdminCloseStuckRide() {
+    if (!selected) return;
+    const trimmed = closeReason.trim();
+    if (trimmed.length < 10) {
+      setBanner({
+        tone: 'danger',
+        title: 'Written audit reason required',
+        message: 'Provide a clear operational reason of at least 10 characters.',
+      });
+      return;
+    }
+
+    setActionBusy(true);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/admin/monitoring/${selected.id}/close`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'ZOGBEM',
+        },
+        body: JSON.stringify({
+          targetStatus: closeStatus,
+          reason: trimmed,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setBanner({
+          tone: 'danger',
+          title: 'Admin closure blocked',
+          message: data?.error || 'Could not close ride request.',
+        });
+        return;
+      }
+      setCloseReason('');
+      setSelected(null);
+      await fetchMonitoring();
+      setBanner({
+        tone: 'success',
+        title: 'Ride closed & audited',
+        message: `Ride was closed as "${closeStatus}" and recorded in admin_audit_logs.`,
+      });
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleUpdateReport() {
+    if (!selectedReport) return;
+    setActionBusy(true);
+    setBanner(null);
+    try {
+      const res = await fetch(
+        `/api/admin/monitoring/reports/${selectedReport.id}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'ZOGBEM',
+          },
+          body: JSON.stringify({
+            status: reportStatus,
+            adminNotes: reportNotes.trim() || undefined,
+          }),
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setBanner({
+          tone: 'danger',
+          title: 'Report update failed',
+          message: data?.error || 'Could not update problem report.',
+        });
+        return;
+      }
+      setSelectedReport(null);
+      setReportNotes('');
+      await fetchMonitoring();
+      setBanner({
+        tone: 'success',
+        title: 'Problem report updated',
+        message: `Report status set to "${reportStatus}" and logged in admin_audit_logs.`,
+      });
+    } finally {
+      setActionBusy(false);
+    }
+  }
 
   const columns: DataTableColumn<AdminRideRow>[] = [
     {
@@ -57,7 +214,7 @@ export function AdminRideMonitoringSection({
       header: 'Ride Ref',
       render: (row) => (
         <span className="font-mono text-xs font-semibold text-brand-navy tabular-nums">
-          {row.referenceCode}
+          {row.referenceCode ?? `ZGB-${row.id.slice(0, 6).toUpperCase()}`}
         </span>
       ),
     },
@@ -67,16 +224,21 @@ export function AdminRideMonitoringSection({
       render: (row) => (
         <div>
           <p className="font-medium text-ink">
-            {row.pickupAreaLabel} → {row.destinationLabel}
+            {row.pickupAreaLabel ?? row.pickupLabel} → {row.destinationLabel}
           </p>
-          <p className="text-xs text-ink-muted">{row.customerMaskedContact}</p>
+          <p className="text-xs text-ink-muted">
+            Stage {row.matchingStage ?? 1}/3 · {((row.searchRadiusMeters ?? 1000) / 1000).toFixed(1)} km ·{' '}
+            {row.notifiedCount ?? 0} notified · {row.offersCount ?? 0} offers
+          </p>
         </div>
       ),
     },
     {
       key: 'rider',
       header: 'Matched Rider',
-      render: (row) => <span className="text-sm">{row.riderName ?? 'Unmatched'}</span>,
+      render: (row) => (
+        <span className="text-sm">{row.matchedRiderName ?? 'Unmatched'}</span>
+      ),
     },
     {
       key: 'fare',
@@ -109,82 +271,237 @@ export function AdminRideMonitoringSection({
     },
   ];
 
+  const reportColumns: DataTableColumn<AdminProblemReportRow>[] = [
+    {
+      key: 'role',
+      header: 'Reporter',
+      render: (row) => (
+        <div>
+          <p className="font-semibold text-ink capitalize">{row.reporterRole}</p>
+          <p className="font-mono text-xs text-ink-muted">
+            ZGB-{row.rideRequestId.slice(0, 6).toUpperCase()}
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'category',
+      header: 'Category & Summary',
+      render: (row) => (
+        <div>
+          <p className="font-medium text-ink">{row.category.replace('_', ' ')}</p>
+          <p className="line-clamp-1 text-xs text-ink-muted">{row.description}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (row) => (
+        <StatusTag
+          tone={
+            row.status === 'resolved'
+              ? 'success'
+              : row.status === 'reviewing'
+                ? 'warning'
+                : 'danger'
+          }
+        >
+          {row.status}
+        </StatusTag>
+      ),
+    },
+    {
+      key: 'created',
+      header: 'Reported',
+      align: 'right',
+      render: (row) => (
+        <span className="text-xs text-ink-muted tabular-nums">
+          {formatAdminDateTime(row.createdAt, '—', false)}
+        </span>
+      ),
+    },
+  ];
+
+  const { riderSupply, metrics } = monitoring;
+  const selectedIsNonTerminal =
+    selected !== null &&
+    selected.status !== 'completed' &&
+    selected.status !== 'cancelled' &&
+    selected.status !== 'expired';
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-            Live Operations
+            Live Operations · A09
           </p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-ink">
-            Ride Monitoring
+            Ride Monitoring &amp; Rider Supply
           </h1>
           <p className="mt-1 text-sm text-ink-muted">
-            Read-only operational visibility across okada ride requests, fare negotiations, and trip states.
+            Live visibility across Ilorin ride requests, matching batches, rider availability, pilot metrics, and private problem reports.
           </p>
         </div>
-        <Button variant="secondary" onClick={onRefresh}>
-          <RefreshCw className="h-4 w-4" aria-hidden="true" />
-          <span>Refresh list</span>
+        <Button
+          variant="secondary"
+          disabled={loading}
+          onClick={() => void fetchMonitoring()}
+        >
+          <RefreshCw
+            className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`}
+            aria-hidden="true"
+          />
+          <span>{loading ? 'Refreshing...' : 'Refresh live data'}</span>
         </Button>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+      {banner && (
+        <NoticeBanner tone={banner.tone} title={banner.title}>
+          {banner.message}
+        </NoticeBanner>
+      )}
+
+      {/* Rider Supply Breakdown */}
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5">
         <KpiMetricCard
-          label="Open Requests"
-          value={rides.filter((r) => r.status === 'open').length}
+          label="Approved Riders"
+          value={riderSupply.approvedTotal}
+          detail="Total approved pool"
         />
         <KpiMetricCard
-          label="Negotiating"
-          value={rides.filter((r) => r.status === 'negotiating').length}
-          tone="warning"
-        />
-        <KpiMetricCard
-          label="In Progress"
-          value={
-            rides.filter(
-              (r) => r.status === 'rider_en_route' || r.status === 'in_progress'
-            ).length
-          }
-        />
-        <KpiMetricCard
-          label="Completed"
-          value={rides.filter((r) => r.status === 'completed').length}
+          label="Free & Eligible"
+          value={riderSupply.freeEligible}
+          detail="Fresh GPS + active zone"
           tone="success"
+        />
+        <KpiMetricCard
+          label="Busy (On Trip)"
+          value={riderSupply.busy}
+          detail="Matched or paused"
+          tone="navy"
+        />
+        <KpiMetricCard
+          label="Offline / Expired"
+          value={riderSupply.offline}
+          detail="Not dispatchable"
+        />
+        <KpiMetricCard
+          label="Stale GPS (>10m)"
+          value={riderSupply.staleLocation}
+          detail="Free with stale fix"
+          tone={riderSupply.staleLocation > 0 ? 'warning' : undefined}
         />
       </div>
 
+      {/* Pilot Operational Metrics with Transparent Sample Sizes */}
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+        <KpiMetricCard
+          label="Active Rides"
+          value={metrics.activeRequests}
+          detail={`Out of ${metrics.totalRequests} sampled`}
+          tone="navy"
+        />
+        <KpiMetricCard
+          label="Completed / Matched"
+          value={`${metrics.completedCount} / ${metrics.matchedCount}`}
+          detail={`${metrics.cancelledCount} cancelled · ${metrics.expiredCount} expired`}
+          tone="success"
+        />
+        <KpiMetricCard
+          label="Avg Time to Agree"
+          value={
+            metrics.avgSecondsToAgreement !== null
+              ? `${metrics.avgSecondsToAgreement}s`
+              : '—'
+          }
+          detail={`Sample size n=${metrics.agreementSampleSize}`}
+        />
+        <KpiMetricCard
+          label="Open Problem Reports"
+          value={metrics.openReportsCount}
+          detail={`${monitoring.problemReports.length} total logged`}
+          tone={metrics.openReportsCount > 0 ? 'warning' : undefined}
+        />
+      </div>
+
+      {/* Live Rides Table */}
       <SurfaceCard padded={false}>
-        <div className="border-b border-hairline p-4 sm:p-5">
+        <div className="flex flex-col gap-3 border-b border-hairline p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
           <FilterToolbar
             searchValue={search}
             onSearchChange={setSearch}
-            searchPlaceholder="Search by reference, pickup area, or destination..."
+            searchPlaceholder="Search by reference, pickup, destination, or rider..."
           />
+          <select
+            aria-label="Filter rides by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="min-h-[40px] rounded-xl border border-hairline bg-surface px-3 text-sm text-ink"
+          >
+            <option value="all">All statuses</option>
+            <option value="open">Open</option>
+            <option value="negotiating">Negotiating</option>
+            <option value="agreed">Agreed</option>
+            <option value="rider_en_route">Rider en route</option>
+            <option value="in_progress">In progress</option>
+            <option value="completed">Completed</option>
+            <option value="cancelled">Cancelled</option>
+            <option value="expired">Expired</option>
+          </select>
         </div>
         <DataTable
           columns={columns}
           rows={filtered}
           rowKey={(row) => row.id}
-          onRowClick={(row) => setSelected(row)}
-          emptyTitle="No ride requests to monitor yet"
-          emptyDescription="Live ride monitoring rows will populate automatically once Stage 2/3 ride request creation and dispatch are active."
+          onRowClick={(row) => {
+            setSelected(row);
+            setCloseReason('');
+          }}
+          emptyTitle="No ride requests recorded yet"
+          emptyDescription="Live ride monitoring rows will populate automatically as customers submit requests."
         />
       </SurfaceCard>
 
+      {/* Private Problem Reports Triage Table */}
+      <SurfaceCard
+        kicker="Safety & Incidents"
+        title={`Private Problem Reports (${monitoring.problemReports.length})`}
+        padded={false}
+      >
+        <DataTable
+          columns={reportColumns}
+          rows={monitoring.problemReports}
+          rowKey={(row) => row.id}
+          onRowClick={(row) => {
+            setSelectedReport(row);
+            setReportStatus(row.status === 'resolved' ? 'resolved' : 'reviewing');
+            setReportNotes(row.adminNotes ?? '');
+          }}
+          emptyTitle="No problem reports submitted"
+          emptyDescription="Private incident reports filed during or after rides appear here for administrator review."
+        />
+      </SurfaceCard>
+
+      {/* Ride Detail & Audited Stuck-Trip Closure Drawer */}
       <SlideOverDrawer
         open={Boolean(selected)}
         onClose={() => setSelected(null)}
-        title={selected ? `Ride ${selected.referenceCode}` : 'Ride Details'}
+        title={
+          selected
+            ? `Ride ${selected.referenceCode ?? `ZGB-${selected.id.slice(0, 6).toUpperCase()}`}`
+            : 'Ride Details'
+        }
         subtitle="Customer contact masked · Offline cash settlement"
       >
         {selected && (
           <div className="space-y-5">
             <dl className="space-y-2.5 text-sm">
               <div className="flex justify-between gap-4 border-b border-hairline pb-2.5">
-                <dt className="text-ink-muted">Pickup area</dt>
+                <dt className="text-ink-muted">Pickup</dt>
                 <dd className="text-right font-medium text-ink">
-                  {selected.pickupAreaLabel}
+                  {selected.pickupAreaLabel ?? selected.pickupLabel}
                 </dd>
               </div>
               <div className="flex justify-between gap-4 border-b border-hairline pb-2.5">
@@ -194,8 +511,18 @@ export function AdminRideMonitoringSection({
                 </dd>
               </div>
               <div className="flex justify-between gap-4 border-b border-hairline pb-2.5">
-                <dt className="text-ink-muted">Customer contact</dt>
-                <dd className="font-mono text-xs">{selected.customerMaskedContact}</dd>
+                <dt className="text-ink-muted">Matching Batch</dt>
+                <dd className="text-right font-medium text-ink tabular-nums">
+                  Stage {selected.matchingStage ?? 1}/3 ·{' '}
+                  {((selected.searchRadiusMeters ?? 1000) / 1000).toFixed(1)} km ·{' '}
+                  {selected.notifiedCount ?? 0} notified
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4 border-b border-hairline pb-2.5">
+                <dt className="text-ink-muted">Matched Rider</dt>
+                <dd className="text-right font-medium text-ink">
+                  {selected.matchedRiderName ?? 'Unmatched'}
+                </dd>
               </div>
               <div className="flex justify-between gap-4">
                 <dt className="text-ink-muted">Agreed / Proposed fare</dt>
@@ -216,7 +543,7 @@ export function AdminRideMonitoringSection({
                   {
                     id: 'created',
                     label: 'Request created',
-                    timestamp: selected.createdAt,
+                    timestamp: formatAdminDateTime(selected.createdAt, '—', false),
                     state: 'complete',
                   },
                   {
@@ -225,8 +552,19 @@ export function AdminRideMonitoringSection({
                     state: selected.agreedFareNgn !== null ? 'complete' : 'current',
                   },
                   {
+                    id: 'arrived',
+                    label: 'Pickup arrival confirmed',
+                    timestamp: selected.arrivedAt
+                      ? formatAdminDateTime(selected.arrivedAt, '—', false)
+                      : undefined,
+                    state: selected.arrivedAt ? 'complete' : 'upcoming',
+                  },
+                  {
                     id: 'trip',
                     label: 'Trip execution',
+                    timestamp: selected.completedAt
+                      ? formatAdminDateTime(selected.completedAt, '—', false)
+                      : undefined,
                     state:
                       selected.status === 'completed'
                         ? 'complete'
@@ -238,9 +576,116 @@ export function AdminRideMonitoringSection({
               />
             </div>
 
+            {selectedIsNonTerminal && (
+              <div className="space-y-3 rounded-xl border border-status-danger-border bg-status-danger-soft/50 p-4">
+                <p className="text-xs font-bold tracking-wider text-status-danger uppercase">
+                  Protected Admin Intervention · Close Stuck Trip
+                </p>
+                <p className="text-xs text-ink-muted">
+                  Releases any matched busy rider back to offline and writes an immutable entry to <code className="font-mono">admin_audit_logs</code>.
+                </p>
+                <select
+                  aria-label="Target closure status"
+                  value={closeStatus}
+                  onChange={(e) =>
+                    setCloseStatus(e.target.value as 'cancelled' | 'expired')
+                  }
+                  className="min-h-[40px] w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-ink"
+                >
+                  <option value="cancelled">Close as Cancelled</option>
+                  <option value="expired">Close as Expired</option>
+                </select>
+                <textarea
+                  rows={3}
+                  value={closeReason}
+                  onChange={(e) => setCloseReason(e.target.value)}
+                  placeholder="Required written operational reason (min 10 characters)..."
+                  className="w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-sm text-ink"
+                />
+                <Button
+                  variant="outline-danger"
+                  size="md"
+                  fullWidth
+                  disabled={actionBusy}
+                  onClick={() => void handleAdminCloseStuckRide()}
+                >
+                  {actionBusy ? 'Closing...' : 'Force-close & audit ride'}
+                </Button>
+              </div>
+            )}
+
             <NoticeBanner tone="info" title="Offline cash settlement">
               ZOGBEM does not process or verify customer-to-rider payments.
             </NoticeBanner>
+          </div>
+        )}
+      </SlideOverDrawer>
+
+      {/* Problem Report Triage Drawer */}
+      <SlideOverDrawer
+        open={Boolean(selectedReport)}
+        onClose={() => setSelectedReport(null)}
+        title="Private Problem Report"
+        subtitle={
+          selectedReport
+            ? `Ride ZGB-${selectedReport.rideRequestId.slice(0, 6).toUpperCase()} · ${selectedReport.reporterRole}`
+            : undefined
+        }
+      >
+        {selectedReport && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-hairline bg-canvas/50 p-3.5 text-sm">
+              <p className="text-xs font-semibold tracking-wider text-ink-muted uppercase">
+                {selectedReport.category.replace('_', ' ')}
+              </p>
+              <p className="mt-1.5 whitespace-pre-wrap text-ink">
+                {selectedReport.description}
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              <label
+                htmlFor="admin-report-status"
+                className="block text-xs font-semibold text-ink"
+              >
+                Triage status
+              </label>
+              <select
+                id="admin-report-status"
+                value={reportStatus}
+                onChange={(e) =>
+                  setReportStatus(e.target.value as 'reviewing' | 'resolved')
+                }
+                className="min-h-[42px] w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-ink"
+              >
+                <option value="reviewing">Reviewing</option>
+                <option value="resolved">Resolved</option>
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <label
+                htmlFor="admin-report-notes"
+                className="block text-xs font-semibold text-ink"
+              >
+                Administrator review notes
+              </label>
+              <textarea
+                id="admin-report-notes"
+                rows={4}
+                value={reportNotes}
+                onChange={(e) => setReportNotes(e.target.value)}
+                placeholder="Document follow-up steps or resolution..."
+                className="w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-sm text-ink"
+              />
+            </div>
+            <Button
+              variant="primary"
+              size="lg"
+              fullWidth
+              disabled={actionBusy}
+              onClick={() => void handleUpdateReport()}
+            >
+              {actionBusy ? 'Saving...' : 'Save triage decision'}
+            </Button>
           </div>
         )}
       </SlideOverDrawer>

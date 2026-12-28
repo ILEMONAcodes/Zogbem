@@ -9,10 +9,13 @@ import { SegmentedToggle } from '@/components/ui/SegmentedToggle';
 import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer';
 import { StatusTag } from '@/components/ui/StatusTag';
 import { SurfaceCard } from '@/components/ui/SurfaceCard';
-import { formatNaira, type CustomerHistoryItem } from '@/components/customer/types';
+import {
+  formatNaira,
+  type CustomerRideHistoryItem,
+} from '@/components/customer/types';
 
 interface CustomerRidesHistoryProps {
-  rides: CustomerHistoryItem[];
+  rides: CustomerRideHistoryItem[];
   sessionAuthenticated: boolean;
   onStartRequest: () => void;
 }
@@ -25,12 +28,21 @@ export function CustomerRidesHistory({
   onStartRequest,
 }: CustomerRidesHistoryProps) {
   const [filter, setFilter] = useState<HistoryFilter>('all');
-  const [selectedRide, setSelectedRide] = useState<CustomerHistoryItem | null>(null);
+  const [selectedRide, setSelectedRide] = useState<CustomerRideHistoryItem | null>(null);
+
+  const terminalRides = rides.filter(
+    (ride) =>
+      ride.status === 'completed' ||
+      ride.status === 'cancelled' ||
+      ride.status === 'expired'
+  );
 
   const filtered =
-    filter === 'all' ? rides : rides.filter((ride) => ride.status === filter);
+    filter === 'all'
+      ? terminalRides
+      : terminalRides.filter((ride) => ride.status === filter);
 
-  const statusTone = (status: CustomerHistoryItem['status']) =>
+  const statusTone = (status: CustomerRideHistoryItem['status']) =>
     status === 'completed' ? 'success' : status === 'expired' ? 'warning' : 'danger';
 
   return (
@@ -54,21 +66,21 @@ export function CustomerRidesHistory({
           value={filter}
           onChange={setFilter}
           options={[
-            { value: 'all', label: 'All', count: rides.length },
+            { value: 'all', label: 'All', count: terminalRides.length },
             {
               value: 'completed',
               label: 'Completed',
-              count: rides.filter((r) => r.status === 'completed').length,
+              count: terminalRides.filter((r) => r.status === 'completed').length,
             },
             {
               value: 'cancelled',
               label: 'Cancelled',
-              count: rides.filter((r) => r.status === 'cancelled').length,
+              count: terminalRides.filter((r) => r.status === 'cancelled').length,
             },
             {
               value: 'expired',
               label: 'Expired',
-              count: rides.filter((r) => r.status === 'expired').length,
+              count: terminalRides.filter((r) => r.status === 'expired').length,
             },
           ]}
         />
@@ -87,7 +99,7 @@ export function CustomerRidesHistory({
               <div className="p-5 sm:p-6">
                 <EmptyState
                   title="No rides recorded yet"
-                  description="Your completed, cancelled, and expired okada requests will appear here once Stage 2/3 ride persistence is active and you complete a journey."
+                  description="Your completed, cancelled, and expired okada requests will appear here automatically after you request a ride."
                   action={
                     <Button variant="accent" onClick={onStartRequest}>
                       <span>Plan an okada ride</span>
@@ -182,7 +194,7 @@ export function CustomerRidesHistory({
   );
 }
 
-function RideHistoryDetailBody({ ride }: { ride: CustomerHistoryItem }) {
+function RideHistoryDetailBody({ ride }: { ride: CustomerRideHistoryItem }) {
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-2 text-xs text-ink-muted">

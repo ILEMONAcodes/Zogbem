@@ -1,7 +1,14 @@
 'use client';
 
 import { useState } from 'react';
-import { ArrowLeft, ArrowRight, CheckCircle2, Clock, Phone, XCircle } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Phone,
+  XCircle,
+} from 'lucide-react';
 import { PilotMapShell } from '@/components/map/PilotMapShell';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -18,59 +25,90 @@ import {
 interface RiderRequestNegotiationProps {
   stage: Extract<RiderRideStage, 'R05' | 'R06' | 'R07' | 'R08'>;
   ride: RiderActiveRideView;
+  busy?: boolean;
+  actionError?: string | null;
   onReviewOffer: () => void;
   onBackToRequest: () => void;
-  onAcceptOriginal?: () => void;
-  onDeclineRequest?: () => void;
-  onSendCounteroffer?: (amountNgn: number) => void;
+  onAcceptOriginal: () => Promise<void>;
+  onDeclineRequest: () => Promise<void>;
+  onSendCounteroffer: (amountNgn: number, note?: string) => Promise<void>;
+  onMarkEnRoute: () => Promise<void>;
+  onCancelRide: (reason: string) => Promise<void>;
   onReturnDashboard: () => void;
-  onReviewPickupDetails: () => void;
 }
 
 /**
- * R05 (Incoming Ride Request), R06 (Accept/Decline/1x Counteroffer),
- * R07 (Counteroffer Waiting), and R08 (Confirmed Ride unlocking exact pickup & phone).
+ * R05 (Incoming Ride Request - pre-agreement masked),
+ * R06 (Accept / Decline / 1x Counteroffer),
+ * R07 (Counteroffer Sent / Waiting),
+ * R08 (Confirmed Ride - exact pickup coords/note & customer phone unlocked).
  */
 export function RiderRequestNegotiation({
   stage,
   ride,
+  busy = false,
+  actionError = null,
   onReviewOffer,
   onBackToRequest,
   onAcceptOriginal,
   onDeclineRequest,
   onSendCounteroffer,
+  onMarkEnRoute,
+  onCancelRide,
   onReturnDashboard,
-  onReviewPickupDetails,
 }: RiderRequestNegotiationProps) {
   const [counterFare, setCounterFare] = useState('');
+  const [counterNote, setCounterNote] = useState('');
   const [counterError, setCounterError] = useState<string | null>(null);
   const [declineDialogOpen, setDeclineDialogOpen] = useState(false);
-  const [pendingNotice, setPendingNotice] = useState<string | null>(null);
 
-  // R05 — Incoming Ride Request
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelReasonError, setCancelReasonError] = useState<string | null>(null);
+
+  // R05 — Incoming Ride Request (Pre-Agreement Masked)
   if (stage === 'R05') {
     return (
       <div className="mx-auto max-w-2xl space-y-5">
+        <button
+          type="button"
+          onClick={onReturnDashboard}
+          className="inline-flex min-h-[40px] items-center gap-1.5 text-xs font-semibold text-brand-navy hover:underline"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Back to incoming queue</span>
+        </button>
+
         <section className="rounded-2xl bg-brand-navy p-5 text-white sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-semibold tracking-wider text-brand-amber uppercase">
               New Request · Ready for Review
             </span>
-            <StatusTag tone="success">Free</StatusTag>
+            <StatusTag tone="success">
+              {ride.approxDistanceKm !== null && ride.approxDistanceKm !== undefined
+                ? `~${ride.approxDistanceKm.toFixed(1)} km away`
+                : 'Nearby'}
+            </StatusTag>
           </div>
           <h1 className="mt-2 text-2xl font-bold tracking-tight">
             A ride request came in.
           </h1>
           <p className="mt-1.5 text-sm text-white/80">
-            Review the journey area and the customer&apos;s proposed fare before choosing your response.
+            Review the general pickup area and the customer&apos;s proposed fare before choosing your response.
           </p>
         </section>
+
+        {actionError && (
+          <NoticeBanner tone="danger" title="Action failed">
+            {actionError}
+          </NoticeBanner>
+        )}
 
         <SurfaceCard kicker="Requested Journey" title="Pickup area to destination">
           <div className="space-y-4">
             <PilotMapShell
               heightClass="h-48 sm:h-56"
-              caption="Area context only. No exact pickup pin or customer phone is shown before fare agreement."
+              caption="Area context only. No exact pickup coordinates, pickup note, or customer phone are shown before fare agreement."
             />
 
             <div className="space-y-3">
@@ -80,13 +118,13 @@ export function RiderRequestNegotiation({
                 </span>
                 <div className="min-w-0">
                   <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-                    Start · Pickup Area
+                    Start · General Pickup Area
                   </p>
                   <p className="mt-0.5 text-sm font-semibold text-ink">
                     {ride.pickupAreaLabel}
                   </p>
                   <p className="mt-0.5 text-xs text-ink-muted">
-                    Exact pickup point shared after agreement
+                    Exact pickup coordinates &amp; note unlock only after fare agreement
                   </p>
                 </div>
               </div>
@@ -97,7 +135,7 @@ export function RiderRequestNegotiation({
                 </span>
                 <div className="min-w-0">
                   <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-                    End · Destination
+                    End · Verified Destination
                   </p>
                   <p className="mt-0.5 text-sm font-semibold text-ink">
                     {ride.destinationLabel}
@@ -111,7 +149,11 @@ export function RiderRequestNegotiation({
                 <p className="text-[11px] font-semibold tracking-wider text-status-warning uppercase">
                   Customer&apos;s Proposed Fare
                 </p>
-                <p className="mt-0.5 text-xs text-ink-muted">Offline cash settlement</p>
+                <p className="mt-0.5 text-xs text-ink-muted">
+                  {ride.guidanceMinFareNgn && ride.guidanceMaxFareNgn
+                    ? `Guide: ${formatRiderNaira(ride.guidanceMinFareNgn)}–${formatRiderNaira(ride.guidanceMaxFareNgn)} · Offline cash`
+                    : 'Offline cash settlement'}
+                </p>
               </div>
               <p className="text-2xl font-bold text-brand-navy tabular-nums">
                 {formatRiderNaira(ride.customerProposedFareNgn)}
@@ -130,20 +172,14 @@ export function RiderRequestNegotiation({
 
   // R06 — Request Response / Counteroffer (1x rule)
   if (stage === 'R06') {
-    function handleSubmitCounter() {
+    async function handleSubmitCounter() {
       const parsed = Number.parseInt(counterFare, 10);
-      if (!Number.isFinite(parsed) || parsed <= 0) {
+      if (!Number.isFinite(parsed) || parsed <= 0 || String(parsed) !== counterFare.trim()) {
         setCounterError('Enter an amount above zero in whole Nigerian Naira.');
         return;
       }
       setCounterError(null);
-      if (onSendCounteroffer) {
-        onSendCounteroffer(parsed);
-      } else {
-        setPendingNotice(
-          'Submitting a rider counteroffer requires the Stage 3 offer API.'
-        );
-      }
+      await onSendCounteroffer(parsed, counterNote.trim() || undefined);
     }
 
     return (
@@ -164,9 +200,15 @@ export function RiderRequestNegotiation({
             How would you like to respond?
           </h1>
           <p className="mt-1 text-sm text-ink-muted">
-            Choose one response to the customer&apos;s proposed fare.
+            Accept the customer&apos;s fare immediately, submit one counteroffer, or decline for yourself.
           </p>
         </div>
+
+        {actionError && (
+          <NoticeBanner tone="danger" title="Could not submit response">
+            {actionError}
+          </NoticeBanner>
+        )}
 
         <SurfaceCard
           kicker="Customer's Offer"
@@ -188,23 +230,17 @@ export function RiderRequestNegotiation({
                 variant="accent"
                 size="lg"
                 fullWidth
-                onClick={() => {
-                  if (onAcceptOriginal) {
-                    onAcceptOriginal();
-                  } else {
-                    setPendingNotice(
-                      'Accepting the offer binds to the atomic public.accept_ride_offer() RPC in Stage 3.'
-                    );
-                  }
-                }}
+                disabled={busy}
+                onClick={() => void onAcceptOriginal()}
               >
-                <span>Accept this fare</span>
+                <span>{busy ? 'Confirming...' : 'Accept this fare'}</span>
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </Button>
               <Button
                 variant="outline-danger"
                 size="lg"
                 fullWidth
+                disabled={busy}
                 onClick={() => setDeclineDialogOpen(true)}
               >
                 Decline the request
@@ -218,42 +254,60 @@ export function RiderRequestNegotiation({
           title="Make one counteroffer"
           description="The customer will decide whether to accept or decline your suggested fare."
         >
-          <div className="space-y-4">
-            <FareInput
-              id="rider-counteroffer-amount"
-              label="Your counteroffer (NGN)"
-              value={counterFare}
-              onChange={(val) => {
-                setCounterFare(val);
-                setCounterError(null);
-                setPendingNotice(null);
-              }}
-              placeholder="Enter amount"
-              guidanceLabel={`Original: ${formatRiderNaira(ride.customerProposedFareNgn)}`}
-              helperText="Enter a whole amount in naira. Check the amount before sending."
-              error={counterError ?? undefined}
-            />
-
-            <NoticeBanner tone="warning" title="1× counteroffer rule">
-              Only one counteroffer is permitted. Sending it does not confirm the ride—wait for the customer to accept before heading to pickup.
+          {ride.hasCounteroffered ? (
+            <NoticeBanner tone="warning" title="1× counteroffer already used">
+              You have already submitted your single allowed counteroffer on this ride request. You can still accept the customer&apos;s original fare or decline.
             </NoticeBanner>
+          ) : (
+            <div className="space-y-4">
+              <FareInput
+                id="rider-counteroffer-amount"
+                label="Your counteroffer (NGN)"
+                value={counterFare}
+                onChange={(val) => {
+                  setCounterFare(val);
+                  setCounterError(null);
+                }}
+                placeholder="Enter whole Naira amount"
+                guidanceLabel={`Original: ${formatRiderNaira(ride.customerProposedFareNgn)}`}
+                helperText="Enter a whole amount in naira. Check the amount before sending."
+                error={counterError ?? undefined}
+              />
 
-            {pendingNotice && (
-              <NoticeBanner tone="info" title="Stage 3 backend required">
-                {pendingNotice}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="rider-counteroffer-note"
+                  className="block text-xs font-medium text-ink"
+                >
+                  Short note (optional)
+                </label>
+                <input
+                  id="rider-counteroffer-note"
+                  type="text"
+                  maxLength={160}
+                  value={counterNote}
+                  onChange={(e) => setCounterNote(e.target.value)}
+                  placeholder="e.g. Heavy traffic along Taiwo road"
+                  className="min-h-[42px] w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-ink"
+                />
+              </div>
+
+              <NoticeBanner tone="warning" title="1× counteroffer rule">
+                Only one counteroffer is permitted per request. Sending it does not confirm the ride — wait for the customer to accept before heading to pickup.
               </NoticeBanner>
-            )}
 
-            <Button
-              variant="primary"
-              size="lg"
-              fullWidth
-              onClick={handleSubmitCounter}
-            >
-              <span>Send counteroffer</span>
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </Button>
-          </div>
+              <Button
+                variant="primary"
+                size="lg"
+                fullWidth
+                disabled={busy}
+                onClick={() => void handleSubmitCounter()}
+              >
+                <span>{busy ? 'Sending...' : 'Send counteroffer'}</span>
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </div>
+          )}
         </SurfaceCard>
 
         <ConfirmDialog
@@ -261,16 +315,10 @@ export function RiderRequestNegotiation({
           onClose={() => setDeclineDialogOpen(false)}
           onConfirm={() => {
             setDeclineDialogOpen(false);
-            if (onDeclineRequest) {
-              onDeclineRequest();
-            } else {
-              setPendingNotice(
-                'Declining a ride request requires the Stage 3 offer-response API.'
-              );
-            }
+            void onDeclineRequest();
           }}
           title="Decline this ride request?"
-          description="Declining closes this request for you without starting a ride."
+          description="Declining removes this request from your queue. The customer's request stays open for other nearby riders."
           confirmLabel="Decline request"
           confirmVariant="danger"
         />
@@ -293,7 +341,7 @@ export function RiderRequestNegotiation({
             Waiting on the customer&apos;s decision.
           </h1>
           <p className="mt-1.5 text-sm text-ink-muted">
-            You&apos;ve sent your one counteroffer. There is no agreement yet—do not start the trip.
+            You&apos;ve sent your one counteroffer. There is no agreement yet — do not head to pickup until accepted.
           </p>
         </section>
 
@@ -326,11 +374,11 @@ export function RiderRequestNegotiation({
             <ul className="space-y-2 text-sm text-ink-muted">
               <li className="flex items-center gap-2">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-status-success" aria-hidden="true" />
-                <span><strong className="text-ink">They accept:</strong> Fare agreed — exact pickup &amp; customer phone unlock.</span>
+                <span><strong className="text-ink">They accept:</strong> Fare agreed — you move to Busy and exact pickup &amp; phone unlock.</span>
               </li>
               <li className="flex items-center gap-2">
                 <XCircle className="h-4 w-4 shrink-0 text-status-danger" aria-hidden="true" />
-                <span><strong className="text-ink">They decline:</strong> Request closes and you return to dashboard.</span>
+                <span><strong className="text-ink">They decline:</strong> Only your counteroffer closes and you stay Free for other requests.</span>
               </li>
               <li className="flex items-center gap-2">
                 <Clock className="h-4 w-4 shrink-0 text-status-warning" aria-hidden="true" />
@@ -350,7 +398,19 @@ export function RiderRequestNegotiation({
     );
   }
 
-  // R08 — Confirmed Ride (Exact pickup & customer phone unlocked)
+  // R08 — Confirmed Ride (Exact pickup coords/note & customer phone unlocked)
+  async function handleConfirmCancel() {
+    const trimmed = cancelReason.trim();
+    if (trimmed.length < 3) {
+      setCancelReasonError('Please provide a brief cancellation reason (at least 3 characters).');
+      return;
+    }
+    setCancelReasonError(null);
+    setCancelOpen(false);
+    await onCancelRide(trimmed);
+    setCancelReason('');
+  }
+
   return (
     <div className="mx-auto max-w-2xl space-y-5">
       <section className="rounded-2xl bg-status-success p-5 text-white sm:p-6">
@@ -364,9 +424,15 @@ export function RiderRequestNegotiation({
           It&apos;s a confirmed ride.
         </h1>
         <p className="mt-1.5 text-sm text-white/90">
-          You and the customer agreed on the fare. Review the unlocked pickup details before heading to pickup.
+          You and the customer agreed on the fare. Your status is now Busy and the exact pickup details are unlocked below.
         </p>
       </section>
+
+      {actionError && (
+        <NoticeBanner tone="danger" title="Action failed">
+          {actionError}
+        </NoticeBanner>
+      )}
 
       <SurfaceCard>
         <div className="space-y-5">
@@ -384,7 +450,7 @@ export function RiderRequestNegotiation({
                 Agreed fare
               </p>
               <p className="mt-0.5 text-xs text-ink-muted">
-                Payment is settled offline at trip end
+                Payment is settled offline in cash at trip end
               </p>
             </div>
             <p className="text-3xl font-bold text-brand-navy tabular-nums">
@@ -395,11 +461,19 @@ export function RiderRequestNegotiation({
           <div className="space-y-3">
             <div className="rounded-xl border border-status-success-border bg-status-success-soft/60 p-4">
               <p className="text-[11px] font-semibold tracking-wider text-status-success uppercase">
-                Exact Pickup · Shared After Agreement
+                Exact Pickup · Unlocked After Agreement
               </p>
               <p className="mt-1 text-sm font-semibold text-ink">
                 {ride.exactPickupNote ?? ride.pickupAreaLabel}
               </p>
+              {ride.pickupLatitude !== null &&
+                ride.pickupLatitude !== undefined &&
+                ride.pickupLongitude !== null &&
+                ride.pickupLongitude !== undefined && (
+                  <p className="mt-1 font-mono text-xs text-ink-muted tabular-nums">
+                    GPS: {ride.pickupLatitude.toFixed(5)}, {ride.pickupLongitude.toFixed(5)}
+                  </p>
+                )}
             </div>
 
             <div className="rounded-xl border border-hairline p-4">
@@ -436,20 +510,67 @@ export function RiderRequestNegotiation({
           </div>
 
           <NoticeBanner tone="warning" title="Before the trip">
-            Confirm pickup with the customer. The trip begins only after you reach pickup and both parties are ready.
+            Tap below once you begin heading to pickup. You must mark arrival at pickup before starting the trip.
           </NoticeBanner>
 
-          <Button
-            variant="accent"
-            size="lg"
-            fullWidth
-            onClick={onReviewPickupDetails}
-          >
-            <span>Review pickup details</span>
-            <ArrowRight className="h-4 w-4" aria-hidden="true" />
-          </Button>
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:justify-between">
+            <Button
+              variant="outline-danger"
+              size="md"
+              disabled={busy}
+              onClick={() => setCancelOpen(true)}
+            >
+              Cancel before pickup
+            </Button>
+            <Button
+              variant="accent"
+              size="lg"
+              disabled={busy}
+              onClick={() => void onMarkEnRoute()}
+            >
+              <span>{busy ? 'Updating...' : 'Head to pickup'}</span>
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </div>
         </div>
       </SurfaceCard>
+
+      <ConfirmDialog
+        open={cancelOpen}
+        onClose={() => {
+          setCancelOpen(false);
+          setCancelReasonError(null);
+        }}
+        onConfirm={() => void handleConfirmCancel()}
+        title="Cancel this confirmed ride?"
+        description="Provide a short reason for cancelling before pickup. Your status will return to Offline."
+        confirmLabel="Confirm cancellation"
+        confirmVariant="danger"
+      >
+        <div className="space-y-2">
+          <label
+            htmlFor="rider-r08-cancel-reason"
+            className="block text-xs font-semibold text-ink"
+          >
+            Cancellation reason
+          </label>
+          <input
+            id="rider-r08-cancel-reason"
+            type="text"
+            value={cancelReason}
+            onChange={(e) => {
+              setCancelReason(e.target.value);
+              setCancelReasonError(null);
+            }}
+            placeholder="e.g. Bike issue, unable to reach pickup"
+            maxLength={240}
+            className="min-h-[42px] w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-ink"
+          />
+          {cancelReasonError && (
+            <p className="text-xs font-medium text-status-danger">{cancelReasonError}</p>
+          )}
+        </div>
+      </ConfirmDialog>
     </div>
   );
 }

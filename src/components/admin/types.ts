@@ -42,13 +42,17 @@ export type AdminApplicationRow = AdminRiderApplicationItem;
 
 export interface AdminLandmarkRow {
   id: string;
+  zoneId?: string;
+  slug?: string;
   name: string;
   zoneName: string;
   landmarkType: string;
+  addressNote?: string | null;
   latitude: number;
   longitude: number;
   isVerified: boolean;
   isActive: boolean;
+  verifiedAt?: string | null;
 }
 
 export interface AdminZoneRow {
@@ -68,37 +72,101 @@ export interface AdminZoneRow {
   updatedAt: string;
 }
 
+export interface AdminFareRow {
+  id: string;
+  originId: string;
+  destinationId: string;
+  originLabel: string;
+  destinationLabel: string;
+  minFareNgn: number;
+  recommendedFareNgn: number;
+  maxFareNgn: number;
+  isActive: boolean;
+  updatedAt: string;
+}
+
 export interface AdminRouteFareRow {
   id: string;
+  originId?: string;
+  destinationId?: string;
   originLandmarkName: string;
   destinationLandmarkName: string;
   minFareNgn: number;
   recommendedFareNgn: number;
   maxFareNgn: number;
   isActive: boolean;
+  updatedAt?: string;
 }
 
 export interface AdminZoneFareRow {
   id: string;
+  originId?: string;
+  destinationId?: string;
   originZoneName: string;
   destinationZoneName: string;
   minFareNgn: number;
   recommendedFareNgn: number;
   maxFareNgn: number;
   isActive: boolean;
+  updatedAt?: string;
 }
 
 export interface AdminRideRow {
   id: string;
-  referenceCode: string;
+  referenceCode?: string;
   status: RideRequestStatus;
-  pickupAreaLabel: string;
+  pickupLabel: string;
+  pickupAreaLabel?: string;
   destinationLabel: string;
-  customerMaskedContact: string;
-  riderName: string | null;
+  customerMaskedContact?: string;
+  matchedRiderName: string | null;
+  riderName?: string | null;
   proposedFareNgn: number;
   agreedFareNgn: number | null;
+  searchRadiusMeters?: number;
+  matchingStage?: number;
+  notifiedCount?: number;
+  offersCount?: number;
   createdAt: string;
+  expiresAt?: string;
+  arrivedAt?: string | null;
+  tripStartedAt?: string | null;
+  completedAt?: string | null;
+  cancellationReason?: string | null;
+}
+
+export interface AdminProblemReportRow {
+  id: string;
+  rideRequestId: string;
+  reporterRole: 'customer' | 'rider';
+  category: string;
+  description: string;
+  status: 'open' | 'reviewing' | 'resolved';
+  adminNotes: string | null;
+  createdAt: string;
+}
+
+export interface AdminMonitoringBundle {
+  rides: AdminRideRow[];
+  problemReports: AdminProblemReportRow[];
+  riderSupply: {
+    approvedTotal: number;
+    freeEligible: number;
+    busy: number;
+    offline: number;
+    staleLocation: number;
+  };
+  metrics: {
+    totalRequests: number;
+    activeRequests: number;
+    matchedCount: number;
+    completedCount: number;
+    cancelledCount: number;
+    expiredCount: number;
+    openReportsCount: number;
+    avgSecondsToAgreement: number | null;
+    agreementSampleSize: number;
+  };
 }
 
 export interface AdminAuditRow {

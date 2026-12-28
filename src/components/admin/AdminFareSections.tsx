@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import { ArrowRight, Plus } from 'lucide-react';
+import { ArrowRight, Pencil, Plus, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { FilterToolbar } from '@/components/ui/FilterToolbar';
@@ -13,15 +13,20 @@ import { StatusTag } from '@/components/ui/StatusTag';
 import { SurfaceCard } from '@/components/ui/SurfaceCard';
 import {
   formatAdminNaira,
+  type AdminFareRow,
+  type AdminLandmarkRow,
   type AdminRouteFareRow,
   type AdminSectionId,
   type AdminZoneFareRow,
+  type AdminZoneRow,
 } from '@/components/admin/types';
 
 interface AdminRouteFaresSectionProps {
   routePricesCount: number;
   routeFares: AdminRouteFareRow[];
+  landmarks: AdminLandmarkRow[];
   onSwitchSection: (section: Extract<AdminSectionId, 'route-fares' | 'zone-fares'>) => void;
+  onRefresh?: () => void;
 }
 
 /**
@@ -29,18 +34,28 @@ interface AdminRouteFaresSectionProps {
  */
 export function AdminRouteFaresSection({
   routePricesCount,
-  routeFares,
+  routeFares: initialFares,
+  landmarks,
   onSwitchSection,
+  onRefresh,
 }: AdminRouteFaresSectionProps) {
+  const [routeFares, setRouteFares] = useState<AdminRouteFareRow[]>(initialFares);
   const [search, setSearch] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [origin, setOrigin] = useState('');
-  const [destination, setDestination] = useState('');
+  const [editing, setEditing] = useState<AdminRouteFareRow | null>(null);
+  const [originId, setOriginId] = useState('');
+  const [destinationId, setDestinationId] = useState('');
   const [minFare, setMinFare] = useState('');
   const [recFare, setRecFare] = useState('');
   const [maxFare, setMaxFare] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [backendNotice, setBackendNotice] = useState<string | null>(null);
+  const [banner, setBanner] = useState<{
+    tone: 'success' | 'danger';
+    title: string;
+    message: string;
+  } | null>(null);
 
   const filtered = routeFares.filter((row) => {
     const q = search.trim().toLowerCase();
@@ -51,12 +66,62 @@ export function AdminRouteFaresSection({
     );
   });
 
-  function handleSave(e: FormEvent) {
+  async function reloadFares() {
+    setRefreshing(true);
+    try {
+      const res = await fetch('/api/admin/route-fares', { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (res.ok && Array.isArray(data?.fares)) {
+        setRouteFares(
+          (data.fares as AdminFareRow[]).map((f) => ({
+            id: f.id,
+            originId: f.originId,
+            destinationId: f.destinationId,
+            originLandmarkName: f.originLabel,
+            destinationLandmarkName: f.destinationLabel,
+            minFareNgn: f.minFareNgn,
+            recommendedFareNgn: f.recommendedFareNgn,
+            maxFareNgn: f.maxFareNgn,
+            isActive: f.isActive,
+            updatedAt: f.updatedAt,
+          }))
+        );
+      }
+      onRefresh?.();
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  function openCreateDrawer() {
+    setEditing(null);
+    setOriginId(landmarks[0]?.id ?? '');
+    setDestinationId(landmarks[1]?.id ?? '');
+    setMinFare('');
+    setRecFare('');
+    setMaxFare('');
+    setFormError(null);
+    setDrawerOpen(true);
+  }
+
+  function openEditDrawer(row: AdminRouteFareRow) {
+    setEditing(row);
+    setOriginId(row.originId ?? '');
+    setDestinationId(row.destinationId ?? '');
+    setMinFare(String(row.minFareNgn));
+    setRecFare(String(row.recommendedFareNgn));
+    setMaxFare(String(row.maxFareNgn));
+    setFormError(null);
+    setDrawerOpen(true);
+  }
+
+  async function handleSave(e: FormEvent) {
     e.preventDefault();
     setFormError(null);
-    setBackendNotice(null);
-    if (origin.trim().toLowerCase() === destination.trim().toLowerCase()) {
-      setFormError('Origin and destination landmarks must be distinct.');
+    setBanner(null);
+
+    if (!editing && (!originId || !destinationId || originId === destinationId)) {
+      setFormError('Select two distinct origin and destination landmarks.');
       return;
     }
     const min = Number.parseInt(minFare, 10);
@@ -70,9 +135,76 @@ export function AdminRouteFaresSection({
       setFormError('Fare bounds must satisfy Minimum <= Recommended <= Maximum.');
       return;
     }
-    setBackendNotice(
-      'Saving directional route fares requires the Stage 2 admin pricing CRUD API. No database row was written.'
-    );
+
+    setSaving(true);
+    try {
+      const url = editing
+        ? `/api/admin/route-fares/${editing.id}`
+        : '/api/admin/route-fares';
+      const method = editing ? 'PATCH' : 'POST';
+      const body = editing
+        ? { minFareNgn: min, recommendedFareNgn: rec, maxFareNgn: max }
+        : {
+            originLandmarkId: originId,
+            destinationLandmarkId: destinationId,
+            minFareNgn: min,
+            recommendedFareNgn: rec,
+            maxFareNgn: max,
+          };
+
+      const res = await fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'ZOGBEM',
+        },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setFormError(data?.error || 'Could not save directional route fare.');
+        return;
+      }
+
+      setDrawerOpen(false);
+      await reloadFares();
+      setBanner({
+        tone: 'success',
+        title: editing ? 'Route fare updated' : 'Route fare saved',
+        message: 'Directional route fare guidance saved and logged in admin_audit_logs.',
+      });
+    } catch {
+      setFormError('Network error while saving route fare.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleToggleActive(row: AdminRouteFareRow) {
+    setSaving(true);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/admin/route-fares/${row.id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'ZOGBEM',
+        },
+        body: JSON.stringify({ isActive: !row.isActive }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setBanner({
+          tone: 'danger',
+          title: 'Update failed',
+          message: data?.error || 'Could not toggle route fare status.',
+        });
+        return;
+      }
+      await reloadFares();
+    } finally {
+      setSaving(false);
+    }
   }
 
   const columns: DataTableColumn<AdminRouteFareRow>[] = [
@@ -118,6 +250,37 @@ export function AdminRouteFaresSection({
         </StatusTag>
       ),
     },
+    {
+      key: 'actions',
+      header: 'Actions',
+      align: 'right',
+      render: (row) => (
+        <div className="flex justify-end gap-1.5">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              openEditDrawer(row);
+            }}
+          >
+            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Edit</span>
+          </Button>
+          <Button
+            variant={row.isActive ? 'outline-danger' : 'secondary'}
+            size="sm"
+            disabled={saving}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleToggleActive(row);
+            }}
+          >
+            {row.isActive ? 'Deactivate' : 'Activate'}
+          </Button>
+        </div>
+      ),
+    },
   ];
 
   return (
@@ -125,7 +288,7 @@ export function AdminRouteFaresSection({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-            Indicative Fare Guidance ({routePricesCount} active)
+            Indicative Fare Guidance ({routeFares.length || routePricesCount} configured)
           </p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-ink">
             Directional Route Fares
@@ -147,18 +310,25 @@ export function AdminRouteFaresSection({
             ]}
           />
           <Button
-            variant="accent"
-            onClick={() => {
-              setFormError(null);
-              setBackendNotice(null);
-              setDrawerOpen(true);
-            }}
+            variant="secondary"
+            size="sm"
+            disabled={refreshing}
+            onClick={() => void reloadFares()}
           >
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
+          </Button>
+          <Button variant="accent" onClick={openCreateDrawer}>
             <Plus className="h-4 w-4" aria-hidden="true" />
             <span>Add route fare</span>
           </Button>
         </div>
       </div>
+
+      {banner && (
+        <NoticeBanner tone={banner.tone} title={banner.title}>
+          {banner.message}
+        </NoticeBanner>
+      )}
 
       <NoticeBanner tone="warning" title="Asymmetric directional pricing (A → B ≠ B → A)">
         PostgreSQL enforces unique directional pairs (<code className="font-mono text-xs">origin_landmark_id, destination_landmark_id</code>) and checks <code className="font-mono text-xs">min &lt;= recommended &lt;= max</code>.
@@ -176,34 +346,71 @@ export function AdminRouteFaresSection({
           columns={columns}
           rows={filtered}
           rowKey={(row) => row.id}
+          onRowClick={(row) => openEditDrawer(row)}
           emptyTitle="No directional route fares configured yet"
-          emptyDescription="Zero fabricated fare records are seeded. Create verified landmarks first, then configure directional NGN guidance bounds once the Stage 2 pricing API is enabled."
+          emptyDescription="Zero fabricated fare records are seeded. Create verified landmarks first, then click 'Add route fare' to publish directional NGN guidance bounds."
         />
       </SurfaceCard>
 
       <SlideOverDrawer
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
-        title="Add directional route fare"
+        title={editing ? 'Edit directional route fare' : 'Add directional route fare'}
         subtitle="Origin Landmark → Destination Landmark · Whole NGN"
       >
         <form onSubmit={handleSave} className="space-y-4">
-          <FormField
-            id="route-origin"
-            label="Origin landmark"
-            required
-            value={origin}
-            onChange={(e) => setOrigin(e.target.value)}
-            placeholder="Select or enter verified origin landmark"
-          />
-          <FormField
-            id="route-dest"
-            label="Destination landmark"
-            required
-            value={destination}
-            onChange={(e) => setDestination(e.target.value)}
-            placeholder="Must differ from origin landmark"
-          />
+          {editing ? (
+            <div className="rounded-xl border border-hairline bg-canvas/60 p-3.5 text-sm font-semibold text-ink">
+              {editing.originLandmarkName} → {editing.destinationLandmarkName}
+            </div>
+          ) : (
+            <>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="route-origin-select"
+                  className="block text-sm font-medium text-ink"
+                >
+                  Origin landmark
+                </label>
+                <select
+                  id="route-origin-select"
+                  required
+                  value={originId}
+                  onChange={(e) => setOriginId(e.target.value)}
+                  className="min-h-[44px] w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-ink"
+                >
+                  <option value="">Select origin landmark</option>
+                  {landmarks.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name} ({l.zoneName})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="route-dest-select"
+                  className="block text-sm font-medium text-ink"
+                >
+                  Destination landmark
+                </label>
+                <select
+                  id="route-dest-select"
+                  required
+                  value={destinationId}
+                  onChange={(e) => setDestinationId(e.target.value)}
+                  className="min-h-[44px] w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-ink"
+                >
+                  <option value="">Select destination landmark</option>
+                  {landmarks.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name} ({l.zoneName})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </>
+          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <FormField
               id="route-min"
@@ -238,13 +445,8 @@ export function AdminRouteFaresSection({
               {formError}
             </NoticeBanner>
           )}
-          {backendNotice && (
-            <NoticeBanner tone="warning" title="Admin pricing API pending">
-              {backendNotice}
-            </NoticeBanner>
-          )}
-          <Button type="submit" variant="accent" size="lg" fullWidth>
-            Save route fare
+          <Button type="submit" variant="accent" size="lg" fullWidth disabled={saving}>
+            {saving ? 'Saving...' : editing ? 'Update route fare' : 'Save route fare'}
           </Button>
         </form>
       </SlideOverDrawer>
@@ -255,7 +457,9 @@ export function AdminRouteFaresSection({
 interface AdminZoneFaresSectionProps {
   zonePricesCount: number;
   zoneFares: AdminZoneFareRow[];
+  zones: AdminZoneRow[];
   onSwitchSection: (section: Extract<AdminSectionId, 'route-fares' | 'zone-fares'>) => void;
+  onRefresh?: () => void;
 }
 
 /**
@@ -264,18 +468,28 @@ interface AdminZoneFaresSectionProps {
  */
 export function AdminZoneFaresSection({
   zonePricesCount,
-  zoneFares,
+  zoneFares: initialFares,
+  zones,
   onSwitchSection,
+  onRefresh,
 }: AdminZoneFaresSectionProps) {
+  const [zoneFares, setZoneFares] = useState<AdminZoneFareRow[]>(initialFares);
   const [search, setSearch] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [originZone, setOriginZone] = useState('');
-  const [destZone, setDestZone] = useState('');
+  const [editing, setEditing] = useState<AdminZoneFareRow | null>(null);
+  const [originZoneId, setOriginZoneId] = useState('');
+  const [destZoneId, setDestZoneId] = useState('');
   const [minFare, setMinFare] = useState('');
   const [recFare, setRecFare] = useState('');
   const [maxFare, setMaxFare] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [backendNotice, setBackendNotice] = useState<string | null>(null);
+  const [banner, setBanner] = useState<{
+    tone: 'success' | 'danger';
+    title: string;
+    message: string;
+  } | null>(null);
 
   const filtered = zoneFares.filter((row) => {
     const q = search.trim().toLowerCase();
@@ -286,10 +500,64 @@ export function AdminZoneFaresSection({
     );
   });
 
-  function handleSave(e: FormEvent) {
+  async function reloadFares() {
+    setRefreshing(true);
+    try {
+      const res = await fetch('/api/admin/zone-fares', { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (res.ok && Array.isArray(data?.fares)) {
+        setZoneFares(
+          (data.fares as AdminFareRow[]).map((f) => ({
+            id: f.id,
+            originId: f.originId,
+            destinationId: f.destinationId,
+            originZoneName: f.originLabel,
+            destinationZoneName: f.destinationLabel,
+            minFareNgn: f.minFareNgn,
+            recommendedFareNgn: f.recommendedFareNgn,
+            maxFareNgn: f.maxFareNgn,
+            isActive: f.isActive,
+            updatedAt: f.updatedAt,
+          }))
+        );
+      }
+      onRefresh?.();
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  function openCreateDrawer() {
+    setEditing(null);
+    setOriginZoneId(zones[0]?.id ?? '');
+    setDestZoneId(zones[0]?.id ?? '');
+    setMinFare('');
+    setRecFare('');
+    setMaxFare('');
+    setFormError(null);
+    setDrawerOpen(true);
+  }
+
+  function openEditDrawer(row: AdminZoneFareRow) {
+    setEditing(row);
+    setOriginZoneId(row.originId ?? '');
+    setDestZoneId(row.destinationId ?? '');
+    setMinFare(String(row.minFareNgn));
+    setRecFare(String(row.recommendedFareNgn));
+    setMaxFare(String(row.maxFareNgn));
+    setFormError(null);
+    setDrawerOpen(true);
+  }
+
+  async function handleSave(e: FormEvent) {
     e.preventDefault();
     setFormError(null);
-    setBackendNotice(null);
+    setBanner(null);
+
+    if (!editing && (!originZoneId || !destZoneId)) {
+      setFormError('Select both origin and destination service zones.');
+      return;
+    }
     const min = Number.parseInt(minFare, 10);
     const rec = Number.parseInt(recFare, 10);
     const max = Number.parseInt(maxFare, 10);
@@ -301,9 +569,76 @@ export function AdminZoneFaresSection({
       setFormError('Zone fare bounds must satisfy Minimum <= Recommended <= Maximum.');
       return;
     }
-    setBackendNotice(
-      'Saving directional zone fares requires the Stage 2 admin pricing CRUD API. No database row was written.'
-    );
+
+    setSaving(true);
+    try {
+      const url = editing
+        ? `/api/admin/zone-fares/${editing.id}`
+        : '/api/admin/zone-fares';
+      const method = editing ? 'PATCH' : 'POST';
+      const body = editing
+        ? { minFareNgn: min, recommendedFareNgn: rec, maxFareNgn: max }
+        : {
+            originZoneId,
+            destinationZoneId: destZoneId,
+            minFareNgn: min,
+            recommendedFareNgn: rec,
+            maxFareNgn: max,
+          };
+
+      const res = await fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'ZOGBEM',
+        },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setFormError(data?.error || 'Could not save directional zone fare.');
+        return;
+      }
+
+      setDrawerOpen(false);
+      await reloadFares();
+      setBanner({
+        tone: 'success',
+        title: editing ? 'Zone fare updated' : 'Zone fare saved',
+        message: 'Directional zone fare guidance saved and logged in admin_audit_logs.',
+      });
+    } catch {
+      setFormError('Network error while saving zone fare.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleToggleActive(row: AdminZoneFareRow) {
+    setSaving(true);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/admin/zone-fares/${row.id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'ZOGBEM',
+        },
+        body: JSON.stringify({ isActive: !row.isActive }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setBanner({
+          tone: 'danger',
+          title: 'Update failed',
+          message: data?.error || 'Could not toggle zone fare status.',
+        });
+        return;
+      }
+      await reloadFares();
+    } finally {
+      setSaving(false);
+    }
   }
 
   const columns: DataTableColumn<AdminZoneFareRow>[] = [
@@ -349,6 +684,37 @@ export function AdminZoneFaresSection({
         </StatusTag>
       ),
     },
+    {
+      key: 'actions',
+      header: 'Actions',
+      align: 'right',
+      render: (row) => (
+        <div className="flex justify-end gap-1.5">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              openEditDrawer(row);
+            }}
+          >
+            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Edit</span>
+          </Button>
+          <Button
+            variant={row.isActive ? 'outline-danger' : 'secondary'}
+            size="sm"
+            disabled={saving}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleToggleActive(row);
+            }}
+          >
+            {row.isActive ? 'Deactivate' : 'Activate'}
+          </Button>
+        </div>
+      ),
+    },
   ];
 
   return (
@@ -356,13 +722,13 @@ export function AdminZoneFaresSection({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-            Fallback Zone Pricing ({zonePricesCount} active)
+            Fallback Zone Pricing ({zoneFares.length || zonePricesCount} configured)
           </p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-ink">
             Zone-Based Fares
           </h1>
           <p className="mt-1 text-sm text-ink-muted">
-            Directional origin-zone to destination-zone fallback guidance when no exact landmark route fare exists.
+            Directional origin-zone to destination-zone fallback guidance when no exact landmark route fare exists. Same-zone trips (Zone A → Zone A) are supported.
           </p>
         </div>
 
@@ -378,18 +744,25 @@ export function AdminZoneFaresSection({
             ]}
           />
           <Button
-            variant="accent"
-            onClick={() => {
-              setFormError(null);
-              setBackendNotice(null);
-              setDrawerOpen(true);
-            }}
+            variant="secondary"
+            size="sm"
+            disabled={refreshing}
+            onClick={() => void reloadFares()}
           >
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
+          </Button>
+          <Button variant="accent" onClick={openCreateDrawer}>
             <Plus className="h-4 w-4" aria-hidden="true" />
             <span>Add zone fare</span>
           </Button>
         </div>
       </div>
+
+      {banner && (
+        <NoticeBanner tone={banner.tone} title={banner.title}>
+          {banner.message}
+        </NoticeBanner>
+      )}
 
       <NoticeBanner tone="info" title="Schema-aligned directional zone pairs">
         Zone fares use directional pairs (<code className="font-mono text-xs">origin_zone_id → destination_zone_id</code>) with explicit Min, Recommended, and Max NGN guidance bounds.
@@ -407,34 +780,71 @@ export function AdminZoneFaresSection({
           columns={columns}
           rows={filtered}
           rowKey={(row) => row.id}
+          onRowClick={(row) => openEditDrawer(row)}
           emptyTitle="No directional zone fares configured yet"
-          emptyDescription="Zero fabricated zone fares are seeded. Configure Ilorin service zones and connect the Stage 2 pricing API to publish fallback zone bands."
+          emptyDescription="Zero fabricated zone fares are seeded. Configure service zones and click 'Add zone fare' to publish fallback zone bands."
         />
       </SurfaceCard>
 
       <SlideOverDrawer
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
-        title="Add directional zone fare"
+        title={editing ? 'Edit directional zone fare' : 'Add directional zone fare'}
         subtitle="Origin Zone → Destination Zone · Whole NGN"
       >
         <form onSubmit={handleSave} className="space-y-4">
-          <FormField
-            id="zone-origin"
-            label="Origin service zone"
-            required
-            value={originZone}
-            onChange={(e) => setOriginZone(e.target.value)}
-            placeholder="Origin zone code or name"
-          />
-          <FormField
-            id="zone-dest"
-            label="Destination service zone"
-            required
-            value={destZone}
-            onChange={(e) => setDestZone(e.target.value)}
-            placeholder="Destination zone code or name"
-          />
+          {editing ? (
+            <div className="rounded-xl border border-hairline bg-canvas/60 p-3.5 text-sm font-semibold text-ink">
+              {editing.originZoneName} → {editing.destinationZoneName}
+            </div>
+          ) : (
+            <>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="zone-origin-select"
+                  className="block text-sm font-medium text-ink"
+                >
+                  Origin service zone
+                </label>
+                <select
+                  id="zone-origin-select"
+                  required
+                  value={originZoneId}
+                  onChange={(e) => setOriginZoneId(e.target.value)}
+                  className="min-h-[44px] w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-ink"
+                >
+                  <option value="">Select origin zone</option>
+                  {zones.map((z) => (
+                    <option key={z.id} value={z.id}>
+                      {z.name} ({z.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="zone-dest-select"
+                  className="block text-sm font-medium text-ink"
+                >
+                  Destination service zone
+                </label>
+                <select
+                  id="zone-dest-select"
+                  required
+                  value={destZoneId}
+                  onChange={(e) => setDestZoneId(e.target.value)}
+                  className="min-h-[44px] w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-ink"
+                >
+                  <option value="">Select destination zone</option>
+                  {zones.map((z) => (
+                    <option key={z.id} value={z.id}>
+                      {z.name} ({z.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </>
+          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <FormField
               id="zone-min"
@@ -469,13 +879,8 @@ export function AdminZoneFaresSection({
               {formError}
             </NoticeBanner>
           )}
-          {backendNotice && (
-            <NoticeBanner tone="warning" title="Admin pricing API pending">
-              {backendNotice}
-            </NoticeBanner>
-          )}
-          <Button type="submit" variant="accent" size="lg" fullWidth>
-            Save zone fare
+          <Button type="submit" variant="accent" size="lg" fullWidth disabled={saving}>
+            {saving ? 'Saving...' : editing ? 'Update zone fare' : 'Save zone fare'}
           </Button>
         </form>
       </SlideOverDrawer>

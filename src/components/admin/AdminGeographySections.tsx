@@ -57,24 +57,41 @@ interface AdminLandmarksSectionProps {
   landmarksCount: number;
   zonesCount: number;
   landmarks: AdminLandmarkRow[];
+  zones: AdminZoneRow[];
+  onRefresh?: () => void;
 }
 
 /**
- * A05 — Landmarks Management.
+ * A05 — Landmarks Management (Live Stage 2 CRUD: create, edit, verify, activate/deactivate).
  */
 export function AdminLandmarksSection({
   landmarksCount,
   zonesCount,
-  landmarks,
+  landmarks: initialLandmarks,
+  zones,
+  onRefresh,
 }: AdminLandmarksSectionProps) {
+  const [landmarks, setLandmarks] = useState<AdminLandmarkRow[]>(initialLandmarks);
   const [search, setSearch] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [deactivateTarget, setDeactivateTarget] = useState<AdminLandmarkRow | null>(null);
+  const [editingLandmark, setEditingLandmark] = useState<AdminLandmarkRow | null>(null);
+  const [toggleTarget, setToggleTarget] = useState<AdminLandmarkRow | null>(null);
+
+  const [zoneId, setZoneId] = useState(zones[0]?.id ?? '');
   const [landmarkName, setLandmarkName] = useState('');
-  const [landmarkType, setLandmarkType] = useState('');
+  const [landmarkType, setLandmarkType] = useState('junction');
+  const [addressNote, setAddressNote] = useState('');
   const [latitude, setLatitude] = useState('');
   const [longitude, setLongitude] = useState('');
-  const [mutationNotice, setMutationNotice] = useState<string | null>(null);
+  const [markVerified, setMarkVerified] = useState(true);
+
+  const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [banner, setBanner] = useState<{
+    tone: 'success' | 'warning' | 'danger';
+    title: string;
+    message: string;
+  } | null>(null);
 
   const filtered = landmarks.filter((item) => {
     const q = search.trim().toLowerCase();
@@ -86,11 +103,158 @@ export function AdminLandmarksSection({
     );
   });
 
-  function handleSaveLandmark(e: FormEvent) {
+  async function reloadLandmarks() {
+    setRefreshing(true);
+    try {
+      const res = await fetch('/api/admin/landmarks', { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (res.ok && Array.isArray(data?.landmarks)) {
+        setLandmarks(data.landmarks as AdminLandmarkRow[]);
+      }
+      onRefresh?.();
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  function openCreateDrawer() {
+    setEditingLandmark(null);
+    setZoneId(zones.find((z) => z.isActive)?.id ?? zones[0]?.id ?? '');
+    setLandmarkName('');
+    setLandmarkType('junction');
+    setAddressNote('');
+    setLatitude('');
+    setLongitude('');
+    setMarkVerified(true);
+    setBanner(null);
+    setDrawerOpen(true);
+  }
+
+  function openEditDrawer(row: AdminLandmarkRow) {
+    setEditingLandmark(row);
+    setZoneId(row.zoneId ?? zones[0]?.id ?? '');
+    setLandmarkName(row.name);
+    setLandmarkType(row.landmarkType);
+    setAddressNote(row.addressNote ?? '');
+    setLatitude(String(row.latitude));
+    setLongitude(String(row.longitude));
+    setMarkVerified(row.isVerified);
+    setBanner(null);
+    setDrawerOpen(true);
+  }
+
+  async function handleSaveLandmark(e: FormEvent) {
     e.preventDefault();
-    setMutationNotice(
-      'Creating or editing verified landmarks requires the Stage 2 admin landmarks CRUD endpoint. No database row was written.'
-    );
+    setBanner(null);
+    const lat = Number.parseFloat(latitude);
+    const lng = Number.parseFloat(longitude);
+    if (!zoneId) {
+      setBanner({
+        tone: 'danger',
+        title: 'Service zone required',
+        message: 'Create and select a ZOGBEM service zone before saving a landmark.',
+      });
+      return;
+    }
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      setBanner({
+        tone: 'danger',
+        title: 'Invalid coordinates',
+        message: 'Enter valid numeric latitude and longitude values.',
+      });
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const url = editingLandmark
+        ? `/api/admin/landmarks/${editingLandmark.id}`
+        : '/api/admin/landmarks';
+      const method = editingLandmark ? 'PATCH' : 'POST';
+
+      const res = await fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'ZOGBEM',
+        },
+        body: JSON.stringify({
+          zoneId,
+          name: landmarkName.trim(),
+          landmarkType: landmarkType.trim(),
+          addressNote: addressNote.trim() || null,
+          latitude: lat,
+          longitude: lng,
+          isVerified: markVerified,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setBanner({
+          tone: 'danger',
+          title: 'Could not save landmark',
+          message: data?.error || 'Check landmark details and coordinates.',
+        });
+        return;
+      }
+
+      setDrawerOpen(false);
+      await reloadLandmarks();
+      setBanner({
+        tone: 'success',
+        title: editingLandmark ? 'Landmark updated' : 'Landmark created',
+        message: `"${landmarkName.trim()}" was saved to PostgreSQL and logged in admin_audit_logs.`,
+      });
+    } catch {
+      setBanner({
+        tone: 'danger',
+        title: 'Network error',
+        message: 'Unable to reach /api/admin/landmarks.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleConfirmToggleActive() {
+    if (!toggleTarget) return;
+    setSaving(true);
+    setBanner(null);
+    try {
+      const nextActive = !toggleTarget.isActive;
+      const res = await fetch(`/api/admin/landmarks/${toggleTarget.id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'ZOGBEM',
+        },
+        body: JSON.stringify({ isActive: nextActive }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setBanner({
+          tone: 'danger',
+          title: 'Status change failed',
+          message: data?.error || 'Could not update landmark status.',
+        });
+        return;
+      }
+      setToggleTarget(null);
+      await reloadLandmarks();
+      setBanner({
+        tone: 'success',
+        title: nextActive ? 'Landmark activated' : 'Landmark deactivated',
+        message: `"${toggleTarget.name}" is now ${nextActive ? 'active' : 'inactive'}.`,
+      });
+    } catch {
+      setBanner({
+        tone: 'danger',
+        title: 'Network error',
+        message: 'Unable to update landmark status.',
+      });
+    } finally {
+      setSaving(false);
+    }
   }
 
   const columns: DataTableColumn<AdminLandmarkRow>[] = [
@@ -114,7 +278,7 @@ export function AdminLandmarksSection({
       header: 'Coordinates',
       render: (row) => (
         <span className="font-mono text-xs text-ink-muted tabular-nums">
-          {row.latitude.toFixed(4)}, {row.longitude.toFixed(4)}
+          {row.latitude.toFixed(5)}, {row.longitude.toFixed(5)}
         </span>
       ),
     },
@@ -122,12 +286,56 @@ export function AdminLandmarksSection({
       key: 'status',
       header: 'Status',
       render: (row) => (
-        <StatusTag tone={row.isActive && row.isVerified ? 'success' : 'warning'}>
-          {row.isActive && row.isVerified ? 'Verified active' : 'Inactive'}
+        <StatusTag
+          tone={
+            row.isActive && row.isVerified
+              ? 'success'
+              : row.isActive
+                ? 'warning'
+                : 'neutral'
+          }
+        >
+          {row.isActive && row.isVerified
+            ? 'Verified active'
+            : row.isActive
+              ? 'Unverified'
+              : 'Inactive'}
         </StatusTag>
       ),
     },
+    {
+      key: 'actions',
+      header: 'Actions',
+      align: 'right',
+      render: (row) => (
+        <div className="flex justify-end gap-1.5">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              openEditDrawer(row);
+            }}
+          >
+            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Edit</span>
+          </Button>
+          <Button
+            variant={row.isActive ? 'outline-danger' : 'secondary'}
+            size="sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              setToggleTarget(row);
+            }}
+          >
+            {row.isActive ? 'Deactivate' : 'Activate'}
+          </Button>
+        </div>
+      ),
+    },
   ];
+
+  const verifiedActiveCount = landmarks.filter((l) => l.isVerified && l.isActive).length;
 
   return (
     <div className="space-y-6">
@@ -140,32 +348,42 @@ export function AdminLandmarksSection({
             Landmarks Management
           </h1>
           <p className="mt-1 text-sm text-ink-muted">
-            Only administrator-verified {BRAND_CONFIG.pilotArea.city} landmarks with real coordinates appear to customers.
+            Only administrator-verified active {BRAND_CONFIG.pilotArea.city} landmarks inside active service zones appear to customers.
           </p>
         </div>
-        <Button
-          variant="accent"
-          onClick={() => {
-            setMutationNotice(null);
-            setDrawerOpen(true);
-          }}
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          <span>Add landmark</span>
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="secondary"
+            disabled={refreshing}
+            onClick={() => void reloadLandmarks()}
+          >
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
+            <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
+          </Button>
+          <Button variant="accent" onClick={openCreateDrawer}>
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>Add landmark</span>
+          </Button>
+        </div>
       </div>
+
+      {banner && (
+        <NoticeBanner tone={banner.tone} title={banner.title}>
+          {banner.message}
+        </NoticeBanner>
+      )}
 
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <KpiMetricCard
-          label="Verified Landmarks"
-          value={landmarksCount}
-          detail="Live DB count"
+          label="Verified Active"
+          value={verifiedActiveCount || landmarksCount}
+          detail="Visible to customers"
           icon={<MapPin className="h-4 w-4 text-status-success" aria-hidden="true" />}
           tone="success"
         />
         <KpiMetricCard
-          label="Active Service Zones"
-          value={zonesCount}
+          label="Service Zones"
+          value={zones.length || zonesCount}
           detail="Live DB count"
           icon={<Compass className="h-4 w-4 text-brand-navy" aria-hidden="true" />}
         />
@@ -194,21 +412,32 @@ export function AdminLandmarksSection({
               columns={columns}
               rows={filtered}
               rowKey={(row) => row.id}
-              onRowClick={(row) => setDeactivateTarget(row)}
+              onRowClick={(row) => openEditDrawer(row)}
               emptyTitle="No verified landmarks configured yet"
-              emptyDescription="Zero fabricated Ilorin landmarks are seeded. Connect the Stage 2 admin geography API to create and verify real landmarks."
+              emptyDescription="Zero fabricated Ilorin landmarks are seeded. Click 'Add landmark' to publish real verified destinations inside your active service zones."
             />
           </SurfaceCard>
         </div>
 
         <div className="xl:col-span-4">
           <SurfaceCard
-            kicker="Zone Preview"
+            kicker="Pin Picker Helper"
             title={`${BRAND_CONFIG.pilotArea.city} Reference Viewport`}
           >
             <PilotMapShell
               heightClass="h-72"
-              caption="Verified landmark coordinates will plot here once configured."
+              interactivePickup
+              pinPosition={
+                Number.isFinite(Number.parseFloat(latitude)) &&
+                Number.isFinite(Number.parseFloat(longitude))
+                  ? [Number.parseFloat(latitude), Number.parseFloat(longitude)]
+                  : null
+              }
+              onPinChange={(coords) => {
+                setLatitude(coords[0].toFixed(6));
+                setLongitude(coords[1].toFixed(6));
+              }}
+              caption="Tap on the map to populate latitude/longitude when adding or editing a landmark."
             />
           </SurfaceCard>
         </div>
@@ -217,17 +446,39 @@ export function AdminLandmarksSection({
       <SlideOverDrawer
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
-        title="Add verified landmark"
-        subtitle="Requires real verified latitude/longitude within an active Ilorin service zone"
+        title={editingLandmark ? 'Edit landmark' : 'Add verified landmark'}
+        subtitle="Coordinates must fall within an active ZOGBEM service zone to be verified"
       >
         <form onSubmit={handleSaveLandmark} className="space-y-4">
+          <div className="space-y-1.5">
+            <label
+              htmlFor="admin-landmark-zone"
+              className="block text-sm font-medium text-ink"
+            >
+              Service zone
+            </label>
+            <select
+              id="admin-landmark-zone"
+              required
+              value={zoneId}
+              onChange={(e) => setZoneId(e.target.value)}
+              className="min-h-[44px] w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-ink"
+            >
+              <option value="">Select service zone</option>
+              {zones.map((z) => (
+                <option key={z.id} value={z.id}>
+                  {z.name} ({z.code}){z.isActive ? '' : ' — Draft'}
+                </option>
+              ))}
+            </select>
+          </div>
           <FormField
             id="admin-landmark-name"
             label="Landmark name"
             required
             value={landmarkName}
             onChange={(e) => setLandmarkName(e.target.value)}
-            placeholder="Verified official landmark name"
+            placeholder="Official landmark name"
           />
           <FormField
             id="admin-landmark-type"
@@ -235,7 +486,14 @@ export function AdminLandmarksSection({
             required
             value={landmarkType}
             onChange={(e) => setLandmarkType(e.target.value)}
-            placeholder="e.g. Junction, Campus Gate, Market, Hospital"
+            placeholder="e.g. junction, campus_gate, market, hospital"
+          />
+          <FormField
+            id="admin-landmark-note"
+            label="Address / orientation note (optional)"
+            value={addressNote}
+            onChange={(e) => setAddressNote(e.target.value)}
+            placeholder="e.g. Main entrance along University Road"
           />
           <div className="grid grid-cols-2 gap-3">
             <FormField
@@ -244,7 +502,7 @@ export function AdminLandmarksSection({
               required
               value={latitude}
               onChange={(e) => setLatitude(e.target.value)}
-              placeholder="8.4966"
+              placeholder="8.49660"
             />
             <FormField
               id="admin-landmark-lng"
@@ -252,33 +510,43 @@ export function AdminLandmarksSection({
               required
               value={longitude}
               onChange={(e) => setLongitude(e.target.value)}
-              placeholder="4.5421"
+              placeholder="4.54210"
             />
           </div>
-          {mutationNotice && (
-            <NoticeBanner tone="warning" title="Admin geography API pending">
-              {mutationNotice}
-            </NoticeBanner>
-          )}
-          <Button type="submit" variant="accent" size="lg" fullWidth>
-            Save landmark
+          <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-xl border border-hairline bg-canvas/40 px-3.5 text-sm font-medium text-ink">
+            <input
+              type="checkbox"
+              checked={markVerified}
+              onChange={(e) => setMarkVerified(e.target.checked)}
+              className="h-4 w-4 accent-brand-navy"
+            />
+            <span>Mark as administrator-verified</span>
+          </label>
+          <Button type="submit" variant="accent" size="lg" fullWidth disabled={saving}>
+            {saving
+              ? 'Saving...'
+              : editingLandmark
+                ? 'Update landmark'
+                : 'Save landmark'}
           </Button>
         </form>
       </SlideOverDrawer>
 
       <ConfirmDialog
-        open={Boolean(deactivateTarget)}
-        onClose={() => setDeactivateTarget(null)}
-        onConfirm={() => {
-          setDeactivateTarget(null);
-          setMutationNotice(
-            'Deactivating landmarks requires the Stage 2 admin geography API.'
-          );
-        }}
-        title="Deactivate landmark?"
-        description="Deactivated landmarks remain in historical ride records but are hidden from new customer requests."
-        confirmLabel="Deactivate landmark"
-        confirmVariant="danger"
+        open={Boolean(toggleTarget)}
+        onClose={() => setToggleTarget(null)}
+        onConfirm={() => void handleConfirmToggleActive()}
+        title={
+          toggleTarget?.isActive ? 'Deactivate landmark?' : 'Activate landmark?'
+        }
+        description={
+          toggleTarget?.isActive
+            ? 'Deactivated landmarks remain in historical ride records but are hidden from new customer requests.'
+            : 'Reactivating makes this landmark selectable again if it is verified and inside an active service zone.'
+        }
+        confirmLabel={toggleTarget?.isActive ? 'Deactivate landmark' : 'Activate landmark'}
+        confirmVariant={toggleTarget?.isActive ? 'danger' : 'success'}
+        busy={saving}
       />
     </div>
   );

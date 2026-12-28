@@ -20,25 +20,35 @@ export interface RiderActiveRideView {
   pickupArrived: boolean;
   pickupAreaLabel: string;
   exactPickupNote: string | null;
+  pickupLatitude?: number | null;
+  pickupLongitude?: number | null;
+  approxDistanceKm?: number | null;
   destinationLabel: string;
   customerProposedFareNgn: number;
+  guidanceMinFareNgn?: number | null;
+  guidanceRecommendedFareNgn?: number | null;
+  guidanceMaxFareNgn?: number | null;
   riderCounterofferFareNgn: number | null;
   counterofferStatus: OfferStatus | null;
+  hasCounteroffered?: boolean;
   agreedFareNgn: number | null;
   matchedCustomerName: string | null;
   matchedCustomerPhone: string | null;
-  expiresAt: string;
+  expiresAt: string | null;
+  hasSubmittedFeedback?: boolean;
 }
 
 export interface RiderHistoryItem {
   id: string;
-  referenceCode: string;
-  status: 'completed' | 'cancelled';
+  referenceCode?: string;
+  status: RideRequestStatus;
   pickupAreaLabel: string;
   destinationLabel: string;
   agreedFareNgn: number | null;
-  occurredAt: string;
-  cancellationNote: string | null;
+  occurredAt?: string;
+  completedAt?: string | null;
+  cancellationNote?: string | null;
+  hasFeedback?: boolean;
 }
 
 export function formatRiderNaira(amount: number): string {

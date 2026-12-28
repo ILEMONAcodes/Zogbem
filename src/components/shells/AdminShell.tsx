@@ -43,9 +43,13 @@ import {
 import type {
   AdminAuditRow,
   AdminGeographyCatalogueState,
+  AdminLandmarkRow,
+  AdminMonitoringBundle,
   AdminRiderApplicationsListResponse,
   AdminRiderDirectoryListResponse,
+  AdminRouteFareRow,
   AdminSectionId,
+  AdminZoneFareRow,
   AdminZoneRow,
 } from '@/components/admin/types';
 
@@ -72,6 +76,10 @@ export interface AdminInitialState {
   email: string | null;
   counts: AdminInitialCounts | null;
   zones?: AdminZoneRow[];
+  landmarks?: AdminLandmarkRow[];
+  routeFares?: AdminRouteFareRow[];
+  zoneFares?: AdminZoneFareRow[];
+  monitoring?: AdminMonitoringBundle | null;
   geographyCatalogue?: AdminGeographyCatalogueState;
   initialApplicationsQueue?: AdminRiderApplicationsListResponse | null;
   initialRiderDirectory?: AdminRiderDirectoryListResponse | null;
@@ -442,7 +450,7 @@ export function AdminShell({ initialState }: AdminShellProps) {
           {section === 'overview' && (
             <AdminOverviewSection
               counts={counts}
-              recentRides={[]}
+              recentRides={initialState.monitoring?.rides.slice(0, 8) ?? []}
               recentAudit={initialState.auditLogs ?? []}
               onNavigate={selectSection}
             />
@@ -468,7 +476,9 @@ export function AdminShell({ initialState }: AdminShellProps) {
             <AdminLandmarksSection
               landmarksCount={counts.landmarks}
               zonesCount={counts.zones}
-              landmarks={[]}
+              landmarks={initialState.landmarks ?? []}
+              zones={initialState.zones ?? []}
+              onRefresh={() => router.refresh()}
             />
           )}
 
@@ -484,22 +494,26 @@ export function AdminShell({ initialState }: AdminShellProps) {
           {section === 'route-fares' && (
             <AdminRouteFaresSection
               routePricesCount={counts.directionalRoutePrices}
-              routeFares={[]}
+              routeFares={initialState.routeFares ?? []}
+              landmarks={initialState.landmarks ?? []}
               onSwitchSection={selectSection}
+              onRefresh={() => router.refresh()}
             />
           )}
 
           {section === 'zone-fares' && (
             <AdminZoneFaresSection
               zonePricesCount={counts.directionalZonePrices}
-              zoneFares={[]}
+              zoneFares={initialState.zoneFares ?? []}
+              zones={initialState.zones ?? []}
               onSwitchSection={selectSection}
+              onRefresh={() => router.refresh()}
             />
           )}
 
           {section === 'rides' && (
             <AdminRideMonitoringSection
-              rides={[]}
+              initialMonitoring={initialState.monitoring ?? null}
               onRefresh={() => router.refresh()}
             />
           )}

@@ -11,6 +11,7 @@ import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer';
 import { StatusTag } from '@/components/ui/StatusTag';
 import { SurfaceCard } from '@/components/ui/SurfaceCard';
 import { formatRiderNaira, type RiderHistoryItem } from '@/components/rider/types';
+import type { RiderAvailabilityStatus } from '@/types/database';
 
 interface RiderHistoryViewProps {
   rides: RiderHistoryItem[];
@@ -40,7 +41,7 @@ export function RiderHistoryView({ rides }: RiderHistoryViewProps) {
               <div className="p-5 sm:p-6">
                 <EmptyState
                   title="No completed rides yet"
-                  description="Your completed and cancelled rides will appear here once Stage 3 ride matching is active and you finish a journey."
+                  description="Your completed and cancelled okada journeys will appear here automatically once you match and finish a ride."
                 />
               </div>
             ) : (
@@ -58,12 +59,18 @@ export function RiderHistoryView({ rides }: RiderHistoryViewProps) {
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <StatusTag
-                        tone={ride.status === 'completed' ? 'success' : 'danger'}
+                        tone={
+                          ride.status === 'completed'
+                            ? 'success'
+                            : ride.status === 'expired'
+                              ? 'warning'
+                              : 'danger'
+                        }
                       >
                         {ride.status.toUpperCase()}
                       </StatusTag>
                       <span className="text-xs text-ink-muted tabular-nums">
-                        {ride.occurredAt}
+                        {ride.occurredAt ?? ride.completedAt ?? ''}
                       </span>
                     </div>
                     <div className="flex items-end justify-between gap-4">
@@ -93,7 +100,7 @@ export function RiderHistoryView({ rides }: RiderHistoryViewProps) {
         {selected && (
           <div className="hidden lg:col-span-5 lg:block">
             <SurfaceCard
-              kicker={`REF · ${selected.referenceCode}`}
+              kicker={`REF · ${selected.referenceCode ?? `ZGB-${selected.id.slice(0, 6).toUpperCase()}`}`}
               title="Selected ride details"
               action={
                 <StatusTag
@@ -113,7 +120,11 @@ export function RiderHistoryView({ rides }: RiderHistoryViewProps) {
         open={Boolean(selected)}
         onClose={() => setSelected(null)}
         title="Ride details"
-        subtitle={selected ? `REF · ${selected.referenceCode}` : undefined}
+        subtitle={
+          selected
+            ? `REF · ${selected.referenceCode ?? `ZGB-${selected.id.slice(0, 6).toUpperCase()}`}`
+            : undefined
+        }
         widthClass="w-full sm:max-w-md lg:hidden"
       >
         {selected && <RiderHistoryDetail ride={selected} />}
@@ -128,7 +139,9 @@ function RiderHistoryDetail({ ride }: { ride: RiderHistoryItem }) {
       <dl className="space-y-2.5 text-sm">
         <div className="flex justify-between gap-4 border-b border-hairline pb-2.5">
           <dt className="text-ink-muted">Date</dt>
-          <dd className="font-medium text-ink tabular-nums">{ride.occurredAt}</dd>
+          <dd className="font-medium text-ink tabular-nums">
+            {ride.occurredAt ?? ride.completedAt ?? '—'}
+          </dd>
         </div>
         <div className="flex justify-between gap-4 border-b border-hairline pb-2.5">
           <dt className="text-ink-muted">Pickup</dt>
@@ -160,7 +173,10 @@ interface RiderProfileViewProps {
   plateNumber: string | null;
   bikeModel?: string | null;
   bikeColor?: string | null;
-  isOnline: boolean;
+  availabilityStatus: RiderAvailabilityStatus;
+  availabilityBusy?: boolean;
+  availabilityError?: string | null;
+  onChangeAvailability: (next: RiderAvailabilityStatus) => Promise<void>;
   busy: boolean;
   onSignOut: () => void;
 }
@@ -170,12 +186,14 @@ export function RiderProfileView({
   plateNumber,
   bikeModel,
   bikeColor,
-  isOnline,
+  availabilityStatus,
+  availabilityBusy = false,
+  availabilityError = null,
+  onChangeAvailability,
   busy,
   onSignOut,
 }: RiderProfileViewProps) {
   const [signOutDialogOpen, setSignOutDialogOpen] = useState(false);
-  const [toggleNotice, setToggleNotice] = useState(false);
 
   const initials = (fullName ?? 'ZR')
     .split(/\s+/)
@@ -248,28 +266,29 @@ export function RiderProfileView({
       <SurfaceCard
         kicker="Ride Request Availability"
         title="Set your rider status"
-        description="Your status controls whether you can receive notified ride requests."
+        description="Your status controls whether you receive notified customer ride requests. Going Free requires a fresh foreground GPS fix and expires after 30 minutes."
       >
         <div className="space-y-4">
-          <SegmentedToggle<'free' | 'busy'>
+          <SegmentedToggle<RiderAvailabilityStatus>
             ariaLabel="Profile rider availability"
             fullWidth
-            activeTone={isOnline ? 'success' : 'navy'}
-            value={isOnline ? 'free' : 'busy'}
+            activeTone={availabilityStatus === 'free' ? 'success' : 'navy'}
+            value={availabilityStatus}
             onChange={(val) => {
-              if ((val === 'free') !== isOnline) {
-                setToggleNotice(true);
+              if (!availabilityBusy && val !== availabilityStatus) {
+                void onChangeAvailability(val);
               }
             }}
             options={[
-              { value: 'free', label: 'Free · Available' },
-              { value: 'busy', label: 'Busy · Offline' },
+              { value: 'offline', label: 'Offline' },
+              { value: 'free', label: 'Free · 30m' },
+              { value: 'busy', label: 'Busy' },
             ]}
           />
 
-          {toggleNotice && (
-            <NoticeBanner tone="warning" title="Availability API pending">
-              Updating persisted rider availability requires the Stage 2 availability endpoint with 30-minute expiry.
+          {availabilityError && (
+            <NoticeBanner tone="warning" title="Availability update failed">
+              {availabilityError}
             </NoticeBanner>
           )}
 

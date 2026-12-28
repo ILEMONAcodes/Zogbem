@@ -50,3 +50,16 @@ export function requireServerServiceRoleEnv(): {
     serviceRoleKey: env.serviceRoleKey,
   };
 }
+
+/**
+ * Server-only secret used to authenticate scheduled marketplace maintenance
+ * requests to /api/cron/marketplace (Vercel Cron or external scheduler).
+ */
+export function getCronSecret(): string {
+  if (typeof window !== 'undefined') {
+    throw new Error(
+      'SECURITY_BOUNDARY_VIOLATION: CRON_SECRET cannot be accessed in browser code.'
+    );
+  }
+  return (process.env.CRON_SECRET ?? '').trim();
+}

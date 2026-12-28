@@ -33,3 +33,13 @@ export function getSupabaseServiceRoleClient(): SupabaseClient | null {
 
   return cachedAdminClient;
 }
+
+export function createSupabaseAdminClient(): SupabaseClient {
+  const client = getSupabaseServiceRoleClient();
+  if (!client) {
+    throw new Error(
+      'Supabase service-role client is not configured (missing SUPABASE_SERVICE_ROLE_KEY or NEXT_PUBLIC_SUPABASE_URL).'
+    );
+  }
+  return client;
+}
