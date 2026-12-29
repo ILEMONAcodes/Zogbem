@@ -23,6 +23,8 @@ export function PilotMapShell({
   pinPosition = null,
   onPinChange,
   pinLabel = 'Pickup point',
+  activeZones = [],
+  fitActiveZones = true,
   showLocateControl = false,
   onLocateError,
 }: PilotMapShellProps) {
@@ -70,6 +72,8 @@ export function PilotMapShell({
             pinPosition={pinPosition}
             onPinChange={onPinChange}
             pinLabel={pinLabel}
+            activeZones={activeZones}
+            fitActiveZones={fitActiveZones}
           />
         ) : (
           <div

@@ -68,10 +68,13 @@ export async function GET() {
 
 /**
  * POST /api/customer/requests
- * Creates a server-validated ride request (coordinate pickup inside an active
- * `public.zones` polygon OR verified pickup landmark), enforces authoritative
- * directional fare-guidance availability when configured, enforces one active
- * request per customer (409 on conflict), and dispatches Stage 1 matching.
+ * Creates a server-validated ride request (pickup strictly inside an active
+ * `public.zones` polygon OR verified pickup landmark). Destinations are
+ * flexible: customers may pin any destination on the map (inside the same
+ * active zone, another active zone, or outside active zones), select an active
+ * service zone, type a destination place/address, or optionally pick a verified
+ * landmark. Enforces one active request per customer (409 on conflict) and
+ * dispatches Stage 1 matching.
  */
 export async function POST(request: NextRequest) {
   if (!verifyMutationOrigin(request)) {
@@ -104,10 +107,49 @@ export async function POST(request: NextRequest) {
   }
 
   const input = body as Record<string, unknown>;
-  const destinationLandmarkId =
-    typeof input.destinationLandmarkId === 'string'
-      ? input.destinationLandmarkId.trim()
-      : '';
+  const rawDestinationLandmarkId =
+    typeof input.dropoffLandmarkId === 'string'
+      ? input.dropoffLandmarkId
+      : typeof input.destinationLandmarkId === 'string'
+        ? input.destinationLandmarkId
+        : '';
+  const destinationLandmarkId = rawDestinationLandmarkId.trim() || null;
+
+  const rawDestinationZoneId =
+    typeof input.dropoffZoneId === 'string'
+      ? input.dropoffZoneId
+      : typeof input.destinationZoneId === 'string'
+        ? input.destinationZoneId
+        : '';
+  const requestedDropoffZoneId = rawDestinationZoneId.trim() || null;
+
+  const rawDropoffLat =
+    input.dropoffLatitude !== undefined
+      ? input.dropoffLatitude
+      : input.destinationLatitude;
+  const rawDropoffLng =
+    input.dropoffLongitude !== undefined
+      ? input.dropoffLongitude
+      : input.destinationLongitude;
+  const dropoffLatitude =
+    rawDropoffLat !== undefined && rawDropoffLat !== null
+      ? Number(rawDropoffLat)
+      : null;
+  const dropoffLongitude =
+    rawDropoffLng !== undefined && rawDropoffLng !== null
+      ? Number(rawDropoffLng)
+      : null;
+
+  const rawDropoffLabel =
+    typeof input.dropoffLabel === 'string'
+      ? input.dropoffLabel
+      : typeof input.destinationLabel === 'string'
+        ? input.destinationLabel
+        : '';
+  const dropoffLabel = rawDropoffLabel.trim()
+    ? rawDropoffLabel.trim().slice(0, 160)
+    : null;
+
   const pickupLandmarkId =
     typeof input.pickupLandmarkId === 'string' && input.pickupLandmarkId.trim()
       ? input.pickupLandmarkId.trim()
@@ -153,9 +195,33 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: fareCheck.error }, { status: 400 });
   }
 
-  if (!destinationLandmarkId) {
+  const hasAnyDropoffCoord =
+    dropoffLatitude !== null || dropoffLongitude !== null;
+  if (
+    hasAnyDropoffCoord &&
+    !isValidCoordinatePair(dropoffLatitude, dropoffLongitude)
+  ) {
     return NextResponse.json(
-      { error: 'Select a verified destination landmark.' },
+      { error: 'Destination map coordinates must be a valid latitude and longitude pair.' },
+      { status: 400 }
+    );
+  }
+  const hasValidDropoffCoords =
+    hasAnyDropoffCoord &&
+    isValidCoordinatePair(dropoffLatitude, dropoffLongitude);
+
+  if (
+    !destinationLandmarkId &&
+    !requestedDropoffZoneId &&
+    !hasValidDropoffCoords &&
+    !dropoffLabel &&
+    !dropoffNote
+  ) {
+    return NextResponse.json(
+      {
+        error:
+          'Set a destination by pinning a spot on the map, choosing a service zone, entering a destination name, or picking an optional landmark.',
+      },
       { status: 400 }
     );
   }
@@ -201,24 +267,26 @@ export async function POST(request: NextRequest) {
       .from('zones')
       .select('id, pilot_area_code, code, name, boundary_geojson, is_active')
       .eq('is_active', true),
-    supabase
-      .from('landmarks')
-      .select('id, zone_id, name, latitude, longitude, is_verified, is_active')
-      .eq('id', destinationLandmarkId)
-      .eq('is_verified', true)
-      .eq('is_active', true)
-      .maybeSingle<
-        Pick<
-          LandmarkRecord,
-          | 'id'
-          | 'zone_id'
-          | 'name'
-          | 'latitude'
-          | 'longitude'
-          | 'is_verified'
-          | 'is_active'
-        >
-      >(),
+    destinationLandmarkId
+      ? supabase
+          .from('landmarks')
+          .select('id, zone_id, name, latitude, longitude, is_verified, is_active')
+          .eq('id', destinationLandmarkId)
+          .eq('is_verified', true)
+          .eq('is_active', true)
+          .maybeSingle<
+            Pick<
+              LandmarkRecord,
+              | 'id'
+              | 'zone_id'
+              | 'name'
+              | 'latitude'
+              | 'longitude'
+              | 'is_verified'
+              | 'is_active'
+            >
+          >()
+      : Promise.resolve({ data: null, error: null }),
   ]);
 
   if (existingActiveRes.data && existingActiveRes.data.length > 0) {
@@ -240,10 +308,10 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  if (zonesRes.error || !dropoffRes.data) {
+  if (zonesRes.error) {
     return NextResponse.json(
-      { error: 'Selected destination is not an active verified landmark.' },
-      { status: 404 }
+      { error: 'Unable to load active ZOGBEM service zones.' },
+      { status: 500 }
     );
   }
 
@@ -251,12 +319,65 @@ export async function POST(request: NextRequest) {
     ZoneRecord,
     'id' | 'pilot_area_code' | 'code' | 'name' | 'boundary_geojson' | 'is_active'
   >[];
-  const dropoffZone = activeZones.find((z) => z.id === dropoffRes.data!.zone_id);
-  if (!dropoffZone) {
-    return NextResponse.json(
-      { error: 'Destination zone is not currently active.' },
-      { status: 400 }
-    );
+
+  // Resolve flexible destination (verified landmark, active zone including same-zone,
+  // map pin anywhere including outside active zones, or custom place name).
+  let dropoffZone: (typeof activeZones)[number] | null = null;
+  let finalDropoffLat: number | null = hasValidDropoffCoords
+    ? (dropoffLatitude as number)
+    : null;
+  let finalDropoffLng: number | null = hasValidDropoffCoords
+    ? (dropoffLongitude as number)
+    : null;
+  let finalDropoffLabel: string | null = dropoffLabel;
+
+  if (destinationLandmarkId) {
+    if (!dropoffRes.data) {
+      return NextResponse.json(
+        { error: 'Selected destination landmark is not active and verified.' },
+        { status: 404 }
+      );
+    }
+    dropoffZone =
+      activeZones.find((z) => z.id === dropoffRes.data!.zone_id) ?? null;
+    finalDropoffLat = Number(dropoffRes.data.latitude);
+    finalDropoffLng = Number(dropoffRes.data.longitude);
+    finalDropoffLabel = finalDropoffLabel ?? dropoffRes.data.name;
+  } else {
+    if (hasValidDropoffCoords) {
+      dropoffZone = resolveActiveZoneForPoint(
+        {
+          latitude: dropoffLatitude as number,
+          longitude: dropoffLongitude as number,
+        },
+        activeZones
+      );
+    }
+
+    if (!dropoffZone && requestedDropoffZoneId) {
+      const matchedRequestedZone = activeZones.find(
+        (z) => z.id === requestedDropoffZoneId
+      );
+      if (!matchedRequestedZone) {
+        return NextResponse.json(
+          { error: 'Selected destination service zone is not currently active.' },
+          { status: 404 }
+        );
+      }
+      dropoffZone = matchedRequestedZone;
+    }
+
+    if (!finalDropoffLabel) {
+      if (dropoffNote) {
+        finalDropoffLabel = dropoffNote.slice(0, 160);
+      } else if (dropoffZone && !hasValidDropoffCoords) {
+        finalDropoffLabel = dropoffZone.name;
+      } else if (hasValidDropoffCoords) {
+        finalDropoffLabel = dropoffZone
+          ? `${dropoffZone.name} (${(dropoffLatitude as number).toFixed(4)}, ${(dropoffLongitude as number).toFixed(4)})`
+          : `Pinned destination (${(dropoffLatitude as number).toFixed(4)}, ${(dropoffLongitude as number).toFixed(4)})`;
+      }
+    }
   }
 
   let pickupZone: (typeof activeZones)[number] | null = null;
@@ -265,7 +386,7 @@ export async function POST(request: NextRequest) {
   let pickupAreaLabel = '';
 
   if (pickupLandmarkId) {
-    if (pickupLandmarkId === destinationLandmarkId) {
+    if (destinationLandmarkId && pickupLandmarkId === destinationLandmarkId) {
       return NextResponse.json(
         { error: 'Pickup and destination landmarks must be distinct.' },
         { status: 400 }
@@ -323,19 +444,9 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  if (pickupZone.pilot_area_code !== dropoffZone.pilot_area_code) {
-    return NextResponse.json(
-      {
-        error:
-          'Pickup and destination must belong to the same active pilot area.',
-      },
-      { status: 422 }
-    );
-  }
-
-  // Enforce directional fare guidance availability (route first -> zone fallback; never reversed)
+  // Look up indicative directional fare guidance when available (route first -> zone fallback; never blocks custom/same-zone/out-of-zone trips)
   const [routePricesRes, zonePricesRes] = await Promise.all([
-    pickupLandmarkId
+    pickupLandmarkId && destinationLandmarkId
       ? supabase
           .from('directional_route_prices')
           .select('*')
@@ -343,33 +454,24 @@ export async function POST(request: NextRequest) {
           .eq('destination_landmark_id', destinationLandmarkId)
           .eq('is_active', true)
       : Promise.resolve({ data: [] }),
-    supabase
-      .from('directional_zone_prices')
-      .select('*')
-      .eq('origin_zone_id', pickupZone.id)
-      .eq('destination_zone_id', dropoffZone.id)
-      .eq('is_active', true),
+    dropoffZone
+      ? supabase
+          .from('directional_zone_prices')
+          .select('*')
+          .eq('origin_zone_id', pickupZone.id)
+          .eq('destination_zone_id', dropoffZone.id)
+          .eq('is_active', true)
+      : Promise.resolve({ data: [] }),
   ]);
 
-  const guidance = resolveDirectionalFareGuidance({
+  resolveDirectionalFareGuidance({
     originLandmarkId: pickupLandmarkId,
     destinationLandmarkId,
     originZoneId: pickupZone.id,
-    destinationZoneId: dropoffZone.id,
+    destinationZoneId: dropoffZone?.id ?? null,
     routePrices: (routePricesRes.data ?? []) as DirectionalRoutePriceRecord[],
     zonePrices: (zonePricesRes.data ?? []) as DirectionalZonePriceRecord[],
   });
-
-  if (config.requireFareGuidanceForRequest && !guidance) {
-    return NextResponse.json(
-      {
-        error:
-          'Active directional fare guidance is not yet configured for this route or zone pair. Choose another supported destination or contact ZOGBEM operations.',
-        code: 'fare_guidance_required',
-      },
-      { status: 422 }
-    );
-  }
 
   const expiresAt = new Date(
     Date.now() + config.requestExpirySeconds * 1000
@@ -385,12 +487,15 @@ export async function POST(request: NextRequest) {
       pickup_landmark_id: pickupLandmarkId,
       dropoff_landmark_id: destinationLandmarkId,
       pickup_zone_id: pickupZone.id,
-      dropoff_zone_id: dropoffZone.id,
+      dropoff_zone_id: dropoffZone?.id ?? null,
       pickup_latitude: finalPickupLat,
       pickup_longitude: finalPickupLng,
       pickup_accuracy_m: pickupAccuracyM,
       pickup_area_label: pickupAreaLabel.slice(0, 160),
       pickup_note: pickupNote,
+      dropoff_latitude: finalDropoffLat,
+      dropoff_longitude: finalDropoffLng,
+      dropoff_label: finalDropoffLabel ? finalDropoffLabel.slice(0, 160) : null,
       dropoff_note: dropoffNote,
       proposed_fare_ngn: fareCheck.value,
       status: 'open',
@@ -413,13 +518,21 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const rawMsg = insertError?.message ?? '';
+    const needsMigration0016 =
+      /dropoff_landmark_id|dropoff_zone_id|dropoff_latitude|dropoff_longitude|dropoff_label|verified destination landmark is required/i.test(
+        rawMsg
+      );
+
     return NextResponse.json(
       {
-        error:
-          insertError?.message ||
-          'Unable to create ride request. Ensure migrations 0013–0015 are applied.',
+        error: needsMigration0016
+          ? 'Flexible destinations require database Migration 0016. Apply supabase/migrations/0016_flexible_destinations_optional_landmarks.sql in Supabase SQL Editor and retry.'
+          : rawMsg ||
+            'Unable to create ride request. Ensure database migrations through 0016 are applied.',
+        code: needsMigration0016 ? 'migration_0016_required' : undefined,
       },
-      { status: 400 }
+      { status: needsMigration0016 ? 503 : 400 }
     );
   }
 

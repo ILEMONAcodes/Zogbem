@@ -140,10 +140,18 @@ export async function loadCustomerRidesBundle(
     const pickupLm = r.pickup_landmark_id
       ? landmarksById.get(r.pickup_landmark_id)
       : null;
-    const dropoffLm = landmarksById.get(r.dropoff_landmark_id);
+    const dropoffLm = r.dropoff_landmark_id
+      ? landmarksById.get(r.dropoff_landmark_id)
+      : null;
     const pickupZone = zonesById.get(r.pickup_zone_id) ?? 'Service Area';
     const pickupLabel =
       pickupLm?.name ?? r.pickup_area_label ?? `${pickupZone} pickup`;
+    const destinationLabel =
+      dropoffLm?.name ??
+      r.dropoff_label ??
+      r.dropoff_note ??
+      (r.dropoff_zone_id ? zonesById.get(r.dropoff_zone_id) : null) ??
+      'Pinned destination';
     const ts = r.completed_at ?? r.cancelled_at ?? r.created_at;
     const formattedDate = new Intl.DateTimeFormat('en-NG', {
       dateStyle: 'medium',
@@ -156,7 +164,7 @@ export async function loadCustomerRidesBundle(
       referenceCode: `ZGB-${r.id.slice(0, 6).toUpperCase()}`,
       pickupLabel,
       pickupAreaLabel: pickupLabel,
-      destinationLabel: dropoffLm?.name ?? 'Verified Destination',
+      destinationLabel,
       agreedFareNgn: r.agreed_fare_ngn,
       proposedFareNgn: r.proposed_fare_ngn,
       status: r.status,
@@ -277,11 +285,21 @@ export async function hydrateCustomerActiveRide(
   const pickupLm = ride.pickup_landmark_id
     ? landmarksById.get(ride.pickup_landmark_id)
     : null;
-  const dropoffLm = landmarksById.get(ride.dropoff_landmark_id);
+  const dropoffLm = ride.dropoff_landmark_id
+    ? landmarksById.get(ride.dropoff_landmark_id)
+    : null;
   const pickupZoneName = zonesById.get(ride.pickup_zone_id) ?? 'Service Area';
-  const dropoffZoneName = zonesById.get(ride.dropoff_zone_id) ?? 'Service Area';
+  const dropoffZoneName = ride.dropoff_zone_id
+    ? (zonesById.get(ride.dropoff_zone_id) ?? 'Service Area')
+    : 'Outside active zone';
   const pickupLabel =
     pickupLm?.name ?? ride.pickup_area_label ?? `${pickupZoneName} pickup`;
+  const destinationLabel =
+    dropoffLm?.name ??
+    ride.dropoff_label ??
+    ride.dropoff_note ??
+    (ride.dropoff_zone_id ? zonesById.get(ride.dropoff_zone_id) : null) ??
+    'Pinned destination';
 
   const matchedMeta = ride.matched_rider_id
     ? riderMetaById.get(ride.matched_rider_id)
@@ -327,7 +345,7 @@ export async function hydrateCustomerActiveRide(
       ride.pickup_latitude ?? (pickupLm ? Number(pickupLm.latitude) : null),
     pickupLongitude:
       ride.pickup_longitude ?? (pickupLm ? Number(pickupLm.longitude) : null),
-    destinationLabel: dropoffLm?.name ?? 'Verified Destination',
+    destinationLabel,
     destinationZoneName: dropoffZoneName,
     proposedFareNgn: ride.proposed_fare_ngn,
     customerProposedFareNgn: ride.proposed_fare_ngn,

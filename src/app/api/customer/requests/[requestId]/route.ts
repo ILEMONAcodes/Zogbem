@@ -61,14 +61,20 @@ export async function GET(
     ride.pickup_landmark_id,
     ride.dropoff_landmark_id,
   ].filter((id): id is string => Boolean(id));
-  const zoneIds = [ride.pickup_zone_id, ride.dropoff_zone_id].filter(Boolean);
+  const zoneIds = [ride.pickup_zone_id, ride.dropoff_zone_id].filter(
+    (id): id is string => Boolean(id)
+  );
 
   const [landmarksRes, zonesRes, feedbackRes] = await Promise.all([
-    supabase
-      .from('landmarks')
-      .select('id, name, latitude, longitude')
-      .in('id', landmarkIds),
-    supabase.from('zones').select('id, name').in('id', zoneIds),
+    landmarkIds.length > 0
+      ? supabase
+          .from('landmarks')
+          .select('id, name, latitude, longitude')
+          .in('id', landmarkIds)
+      : Promise.resolve({ data: [] }),
+    zoneIds.length > 0
+      ? supabase.from('zones').select('id, name').in('id', zoneIds)
+      : Promise.resolve({ data: [] }),
     supabase
       .from('feedback')
       .select('id')

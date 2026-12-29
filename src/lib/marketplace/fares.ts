@@ -23,13 +23,13 @@ export interface DirectionalFareGuidance {
  */
 export function resolveDirectionalFareGuidance(params: {
   originLandmarkId?: string | null;
-  destinationLandmarkId: string;
+  destinationLandmarkId?: string | null;
   originZoneId: string;
-  destinationZoneId: string;
+  destinationZoneId?: string | null;
   routePrices: readonly DirectionalRoutePriceRecord[];
   zonePrices: readonly DirectionalZonePriceRecord[];
 }): DirectionalFareGuidance {
-  if (params.originLandmarkId) {
+  if (params.originLandmarkId && params.destinationLandmarkId) {
     const routeMatch = params.routePrices.find(
       (rp) =>
         rp.is_active &&
@@ -47,20 +47,22 @@ export function resolveDirectionalFareGuidance(params: {
     }
   }
 
-  const zoneMatch = params.zonePrices.find(
-    (zp) =>
-      zp.is_active &&
-      zp.origin_zone_id === params.originZoneId &&
-      zp.destination_zone_id === params.destinationZoneId
-  );
-  if (zoneMatch) {
-    return {
-      source: 'directional_zone',
-      minFareNgn: zoneMatch.min_fare_ngn,
-      recommendedFareNgn: zoneMatch.recommended_fare_ngn,
-      maxFareNgn: zoneMatch.max_fare_ngn,
-      pricingId: zoneMatch.id,
-    };
+  if (params.destinationZoneId) {
+    const zoneMatch = params.zonePrices.find(
+      (zp) =>
+        zp.is_active &&
+        zp.origin_zone_id === params.originZoneId &&
+        zp.destination_zone_id === params.destinationZoneId
+    );
+    if (zoneMatch) {
+      return {
+        source: 'directional_zone',
+        minFareNgn: zoneMatch.min_fare_ngn,
+        recommendedFareNgn: zoneMatch.recommended_fare_ngn,
+        maxFareNgn: zoneMatch.max_fare_ngn,
+        pricingId: zoneMatch.id,
+      };
+    }
   }
 
   return {

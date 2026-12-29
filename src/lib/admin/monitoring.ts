@@ -221,7 +221,13 @@ export async function loadAdminMonitoringWithClient(
       : null;
     const pickupZone = zoneNameById.get(r.pickup_zone_id) ?? 'Zone';
     const dropoffLmName =
-      landmarkNameById.get(r.dropoff_landmark_id) ?? 'Destination';
+      (r.dropoff_landmark_id
+        ? landmarkNameById.get(r.dropoff_landmark_id)
+        : null) ??
+      r.dropoff_label ??
+      r.dropoff_note ??
+      (r.dropoff_zone_id ? zoneNameById.get(r.dropoff_zone_id) : null) ??
+      'Pinned destination';
 
     const pickupLabel =
       pickupLmName ?? r.pickup_area_label ?? `${pickupZone} pin`;

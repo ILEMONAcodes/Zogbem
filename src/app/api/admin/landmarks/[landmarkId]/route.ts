@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { revalidatePath } from 'next/cache';
 import { requireAdminSession } from '@/lib/auth/server-auth';
 import { verifyMutationOrigin } from '@/lib/auth/csrf';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
@@ -68,6 +69,13 @@ export async function PATCH(
       { error: result.error },
       { status: result.status }
     );
+  }
+
+  try {
+    revalidatePath('/');
+    revalidatePath('/api/customer/catalog');
+  } catch {
+    // Non-fatal outside Next.js request context
   }
 
   return NextResponse.json({ landmark: result.landmark }, { status: 200 });

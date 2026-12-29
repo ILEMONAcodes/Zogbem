@@ -36,9 +36,9 @@ interface IncomingRequestRpcRow {
   pickup_zone_id: string;
   pickup_zone_name: string | null;
   pickup_area_label: string | null;
-  dropoff_landmark_id: string;
+  dropoff_landmark_id: string | null;
   dropoff_landmark_name: string | null;
-  dropoff_zone_id: string;
+  dropoff_zone_id: string | null;
   dropoff_zone_name: string | null;
   dropoff_note: string | null;
   proposed_fare_ngn: number;
@@ -171,9 +171,19 @@ export async function loadRiderMarketplaceBundle(
     const pickupLm = r.pickup_landmark_id
       ? landmarksById.get(r.pickup_landmark_id)
       : null;
-    const dropoffLm = landmarksById.get(r.dropoff_landmark_id);
+    const dropoffLm = r.dropoff_landmark_id
+      ? landmarksById.get(r.dropoff_landmark_id)
+      : null;
     const pickupZoneName = zonesById.get(r.pickup_zone_id) ?? 'Service Area';
-    const dropoffZoneName = zonesById.get(r.dropoff_zone_id) ?? 'Service Area';
+    const dropoffZoneName = r.dropoff_zone_id
+      ? (zonesById.get(r.dropoff_zone_id) ?? 'Service Area')
+      : 'Outside active zone';
+    const dropoffDisplayName =
+      dropoffLm?.name ??
+      r.dropoff_label ??
+      r.dropoff_note ??
+      (r.dropoff_zone_id ? zonesById.get(r.dropoff_zone_id) : null) ??
+      'Pinned destination';
 
     return {
       id: r.id,
@@ -188,10 +198,12 @@ export async function loadRiderMarketplaceBundle(
         r.pickup_longitude ?? (pickupLm ? Number(pickupLm.longitude) : null),
       pickupAccuracyMeters: r.pickup_accuracy_m,
       pickupNote: r.pickup_note,
-      dropoffLandmarkName: dropoffLm?.name ?? 'Verified Destination',
+      dropoffLandmarkName: dropoffDisplayName,
       dropoffZoneName,
-      dropoffLatitude: dropoffLm ? Number(dropoffLm.latitude) : null,
-      dropoffLongitude: dropoffLm ? Number(dropoffLm.longitude) : null,
+      dropoffLatitude:
+        r.dropoff_latitude ?? (dropoffLm ? Number(dropoffLm.latitude) : null),
+      dropoffLongitude:
+        r.dropoff_longitude ?? (dropoffLm ? Number(dropoffLm.longitude) : null),
       dropoffNote: r.dropoff_note,
       proposedFareNgn: r.proposed_fare_ngn,
       agreedFareNgn: r.agreed_fare_ngn,
@@ -250,8 +262,12 @@ export async function loadRiderMarketplaceBundle(
       pickupLongitude: null,
       pickupAccuracyMeters: null,
       pickupNote: null,
-      dropoffLandmarkName: row.dropoff_landmark_name ?? 'Verified Destination',
-      dropoffZoneName: row.dropoff_zone_name ?? 'Service Area',
+      dropoffLandmarkName:
+        row.dropoff_landmark_name ??
+        row.dropoff_note ??
+        row.dropoff_zone_name ??
+        'Pinned destination',
+      dropoffZoneName: row.dropoff_zone_name ?? 'Outside active zone',
       dropoffLatitude: null,
       dropoffLongitude: null,
       dropoffNote: row.dropoff_note,
@@ -305,8 +321,16 @@ export async function loadRiderMarketplaceBundle(
         r.status === 'expired'
     )
     .map((r) => {
-      const dropoffLm = landmarksById.get(r.dropoff_landmark_id);
+      const dropoffLm = r.dropoff_landmark_id
+        ? landmarksById.get(r.dropoff_landmark_id)
+        : null;
       const pickupZoneName = zonesById.get(r.pickup_zone_id) ?? 'Service Area';
+      const destinationLabel =
+        dropoffLm?.name ??
+        r.dropoff_label ??
+        r.dropoff_note ??
+        (r.dropoff_zone_id ? zonesById.get(r.dropoff_zone_id) : null) ??
+        'Pinned destination';
       const ts = r.completed_at ?? r.cancelled_at ?? r.updated_at;
       const occurredAt = new Intl.DateTimeFormat('en-NG', {
         dateStyle: 'medium',
@@ -317,7 +341,7 @@ export async function loadRiderMarketplaceBundle(
         id: r.id,
         referenceCode: `ZGB-${r.id.slice(0, 6).toUpperCase()}`,
         pickupAreaLabel: r.pickup_area_label || pickupZoneName,
-        destinationLabel: dropoffLm?.name ?? 'Verified Destination',
+        destinationLabel,
         agreedFareNgn: r.agreed_fare_ngn ?? r.proposed_fare_ngn,
         status: r.status,
         completedAt: r.completed_at ?? r.cancelled_at ?? r.updated_at,

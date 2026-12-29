@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Clock, HelpCircle, Home, User } from 'lucide-react';
 import { BRAND_CONFIG } from '@/config/brand';
 import { PUBLIC_ROUTES } from '@/config/legal';
@@ -18,12 +18,14 @@ import {
   CustomerHelpView,
   CustomerProfileView,
 } from '@/components/customer/CustomerProfileAndHelp';
+import { formatActiveCoverageSummary } from '@/lib/marketplace/customer-coverage';
 import {
   subscribeToCustomerOffers,
   subscribeToCustomerRideRequests,
 } from '@/lib/realtime/customer-subscriptions';
 import type {
   CustomerActiveRideView,
+  CustomerActiveServiceZone,
   CustomerActiveStage,
   CustomerDestinationOption,
   CustomerDiscoveryStep,
@@ -47,6 +49,7 @@ export interface CustomerInitialSession {
 interface CustomerShellProps {
   initialSession: CustomerInitialSession;
   initialActiveRide?: CustomerActiveRideView | null;
+  initialActiveZones?: CustomerActiveServiceZone[];
   initialDestinations?: CustomerDestinationOption[];
   initialRideHistory?: CustomerRideHistoryItem[];
 }
@@ -61,6 +64,7 @@ const CUSTOMER_NAV_ITEMS: BottomNavItem<CustomerTab>[] = [
 export function CustomerShell({
   initialSession,
   initialActiveRide = null,
+  initialActiveZones = [],
   initialDestinations = [],
   initialRideHistory = [],
 }: CustomerShellProps) {
@@ -78,6 +82,8 @@ export function CustomerShell({
 
   const [activeTab, setActiveTab] = useState<CustomerTab>('home');
   const [discoveryStep, setDiscoveryStep] = useState<CustomerDiscoveryStep>('C01');
+  const [activeZones, setActiveZones] =
+    useState<CustomerActiveServiceZone[]>(initialActiveZones);
   const [destinations, setDestinations] =
     useState<CustomerDestinationOption[]>(initialDestinations);
   const [activeRide, setActiveRide] = useState<CustomerActiveRideView | null>(
@@ -94,28 +100,62 @@ export function CustomerShell({
     pickupNote: '',
     pickupConfirmed: false,
     destination: null,
+    destinationCoords: null,
+    destinationZoneId: null,
+    destinationLabel: '',
+    destinationNote: '',
     guidance: null,
     proposedFareNgn: '',
   });
 
-  // Load verified catalog on client if SSR returned empty (e.g. cold cache)
-  useEffect(() => {
-    if (!session.dbConfigured || destinations.length > 0) return;
-    let cancelled = false;
-    fetch('/api/customer/catalog')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!cancelled && data?.destinations) {
+  const lastCatalogFetchAtRef = useRef<number>(0);
+
+  const refreshCustomerCatalog = useCallback(
+    async (options?: { force?: boolean }) => {
+      if (!session.dbConfigured) return;
+      const now = Date.now();
+      if (!options?.force && now - lastCatalogFetchAtRef.current < 10_000) {
+        return;
+      }
+      lastCatalogFetchAtRef.current = now;
+      try {
+        const res = await fetch('/api/customer/catalog', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data?.zones)) {
+          setActiveZones(data.zones as CustomerActiveServiceZone[]);
+        }
+        if (Array.isArray(data?.destinations)) {
           setDestinations(data.destinations as CustomerDestinationOption[]);
         }
-      })
-      .catch(() => {
-        // Non-fatal
-      });
-    return () => {
-      cancelled = true;
+      } catch {
+        // Non-fatal background refresh
+      }
+    },
+    [session.dbConfigured]
+  );
+
+  // Sync live active service zones & verified landmarks on client mount and
+  // whenever the customer returns to the browser tab (no stale cached zones).
+  useEffect(() => {
+    if (!session.dbConfigured) return;
+
+    void refreshCustomerCatalog({ force: true });
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      void refreshCustomerCatalog();
     };
-  }, [session.dbConfigured, destinations.length]);
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    return () => {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [session.dbConfigured, refreshCustomerCatalog]);
 
   const refreshCustomerRides = useCallback(async () => {
     if (!session.authenticated) return;
@@ -405,7 +445,20 @@ export function CustomerShell({
           pickupLongitude: nextDraft.pickupCoords ? nextDraft.pickupCoords[1] : undefined,
           pickupLandmarkId: nextDraft.pickupLandmarkId ?? undefined,
           pickupNote: nextDraft.pickupNote.trim() || undefined,
-          dropoffLandmarkId: nextDraft.destination?.id,
+          dropoffLandmarkId: nextDraft.destination?.id ?? undefined,
+          dropoffZoneId:
+            nextDraft.destinationZoneId ?? nextDraft.destination?.zoneId ?? undefined,
+          dropoffLatitude: nextDraft.destinationCoords
+            ? nextDraft.destinationCoords[0]
+            : undefined,
+          dropoffLongitude: nextDraft.destinationCoords
+            ? nextDraft.destinationCoords[1]
+            : undefined,
+          dropoffLabel:
+            nextDraft.destinationLabel?.trim() ||
+            nextDraft.destination?.name ||
+            undefined,
+          dropoffNote: nextDraft.destinationNote?.trim() || undefined,
           proposedFareNgn: Number.parseInt(nextDraft.proposedFareNgn, 10),
         }),
       });
@@ -662,6 +715,7 @@ export function CustomerShell({
             <CustomerActiveRideFlow
               stage={activeStage}
               ride={activeRide}
+              activeZones={activeZones}
               busy={rideActionBusy}
               actionError={rideActionError}
               actionSuccess={rideActionSuccess}
@@ -685,19 +739,30 @@ export function CustomerShell({
                   pickupNote: '',
                   pickupConfirmed: false,
                   destination: null,
+                  destinationCoords: null,
+                  destinationZoneId: null,
+                  destinationLabel: '',
+                  destinationNote: '',
                   guidance: null,
                   proposedFareNgn: '',
                 });
+                void refreshCustomerCatalog({ force: true });
               }}
             />
           ) : (
             <CustomerDiscoveryFlow
               step={discoveryStep}
-              onStepChange={setDiscoveryStep}
+              onStepChange={(nextStep) => {
+                setDiscoveryStep(nextStep);
+                if (nextStep === 'C03') {
+                  void refreshCustomerCatalog({ force: true });
+                }
+              }}
               draft={draft}
               onDraftChange={setDraft}
               dbConfigured={session.dbConfigured}
               sessionAuthenticated={session.authenticated}
+              activeZones={activeZones}
               verifiedDestinations={destinations}
               onStartSessionPrompt={() => setActiveTab('profile')}
               onSubmitRequest={handleSubmitRideRequest}
@@ -772,11 +837,13 @@ export function CustomerShell({
           </div>
 
           <div className="mt-4 flex flex-col gap-1 border-t border-hairline pt-4 text-xs text-ink-muted sm:flex-row sm:items-center sm:justify-between">
-            <p>Verified {BRAND_CONFIG.pilotArea.city} landmarks &amp; mutual fare agreement.</p>
+            <p>Active {BRAND_CONFIG.pilotArea.city} service zones, optional landmarks &amp; mutual fare agreement.</p>
             <p>
-              Pilot area:{' '}
+              Active coverage:{' '}
               <span className="font-medium text-ink">
-                {BRAND_CONFIG.pilotArea.city}, {BRAND_CONFIG.pilotArea.state}
+                {session.dbConfigured
+                  ? formatActiveCoverageSummary(activeZones)
+                  : `${BRAND_CONFIG.pilotArea.city}, ${BRAND_CONFIG.pilotArea.state}`}
               </span>
             </p>
           </div>

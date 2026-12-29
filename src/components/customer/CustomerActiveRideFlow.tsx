@@ -23,6 +23,7 @@ import { TimelineStepper } from '@/components/ui/TimelineStepper';
 import {
   formatNaira,
   type CustomerActiveRideView,
+  type CustomerActiveServiceZone,
   type CustomerActiveStage,
 } from '@/components/customer/types';
 import type { TripProblemCategory } from '@/types/database';
@@ -30,6 +31,7 @@ import type { TripProblemCategory } from '@/types/database';
 interface CustomerActiveRideFlowProps {
   stage: CustomerActiveStage;
   ride: CustomerActiveRideView;
+  activeZones?: CustomerActiveServiceZone[];
   busy?: boolean;
   actionError?: string | null;
   actionSuccess?: string | null;
@@ -75,6 +77,7 @@ const PROBLEM_CATEGORIES: Array<{ value: TripProblemCategory; label: string }> =
 export function CustomerActiveRideFlow({
   stage,
   ride,
+  activeZones = [],
   busy = false,
   actionError = null,
   actionSuccess = null,
@@ -571,6 +574,8 @@ export function CustomerActiveRideFlow({
         <SurfaceCard padded={false} className="overflow-hidden p-3">
           <PilotMapShell
             heightClass="h-56 sm:h-64"
+            activeZones={activeZones}
+            fitActiveZones={false}
             pinPosition={
               ride.pickupLatitude !== null &&
               ride.pickupLatitude !== undefined &&
@@ -580,7 +585,7 @@ export function CustomerActiveRideFlow({
                 : null
             }
             pinLabel="Confirmed pickup"
-            caption="Confirmed pickup point in Ilorin. Your matched rider now has access to your pickup coordinates and note."
+            caption="Confirmed pickup point inside active coverage. Your matched rider now has access to your pickup coordinates and note."
           />
         </SurfaceCard>
 

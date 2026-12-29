@@ -1,4 +1,5 @@
 import type { OfferStatus, RideRequestStatus } from '@/types/database';
+export type { CustomerActiveServiceZone } from '@/lib/marketplace/customer-coverage';
 
 export type CustomerTab = 'home' | 'rides' | 'help' | 'profile';
 
@@ -42,6 +43,10 @@ export interface CustomerRideDraft {
   pickupNote: string;
   pickupConfirmed: boolean;
   destination: CustomerDestinationOption | null;
+  destinationCoords?: [number, number] | null;
+  destinationZoneId?: string | null;
+  destinationLabel?: string;
+  destinationNote?: string;
   guidance: CustomerFareGuidanceBand | null;
   proposedFareNgn: string;
 }

@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { revalidatePath } from 'next/cache';
 import { requireAdminSession } from '@/lib/auth/server-auth';
 import { verifyMutationOrigin } from '@/lib/auth/csrf';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
@@ -97,6 +98,14 @@ export async function PATCH(
       { error: result.error, code: result.code },
       { status: result.status }
     );
+  }
+
+  try {
+    revalidatePath('/');
+    revalidatePath('/api/customer/catalog');
+    revalidatePath('/api/pilot-areas');
+  } catch {
+    // Non-fatal outside Next.js request context
   }
 
   return NextResponse.json(

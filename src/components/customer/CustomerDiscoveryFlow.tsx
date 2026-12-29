@@ -15,7 +15,6 @@ import { BRAND_CONFIG } from '@/config/brand';
 import { PilotMapShell } from '@/components/map/PilotMapShell';
 import { BottomSheet } from '@/components/ui/BottomSheet';
 import { Button } from '@/components/ui/Button';
-import { EmptyState } from '@/components/ui/EmptyState';
 import { FareInput } from '@/components/ui/FareInput';
 import { FormField } from '@/components/ui/FormField';
 import { NoticeBanner } from '@/components/ui/NoticeBanner';
@@ -23,7 +22,13 @@ import { StatusTag } from '@/components/ui/StatusTag';
 import { StepProgressHeader } from '@/components/ui/StepProgressHeader';
 import { SurfaceCard } from '@/components/ui/SurfaceCard';
 import {
+  findActiveZoneForPickup,
+  formatActiveCoverageSummary,
+  getServiceZoneVisualStyle,
+} from '@/lib/marketplace/customer-coverage';
+import {
   formatNaira,
+  type CustomerActiveServiceZone,
   type CustomerDestinationOption,
   type CustomerDiscoveryStep,
   type CustomerFareGuidanceBand,
@@ -37,6 +42,7 @@ interface CustomerDiscoveryFlowProps {
   onDraftChange: (updater: (prev: CustomerRideDraft) => CustomerRideDraft) => void;
   dbConfigured: boolean;
   sessionAuthenticated: boolean;
+  activeZones?: CustomerActiveServiceZone[];
   verifiedDestinations: CustomerDestinationOption[];
   onStartSessionPrompt: () => void;
   onSubmitRequest: (draft: CustomerRideDraft) => Promise<{ ok: boolean; error?: string }>;
@@ -50,29 +56,87 @@ export function CustomerDiscoveryFlow({
   onDraftChange,
   dbConfigured,
   sessionAuthenticated,
+  activeZones = [],
   verifiedDestinations,
   onStartSessionPrompt,
   onSubmitRequest,
   submittingRequest = false,
 }: CustomerDiscoveryFlowProps) {
+  const hasActiveCoverage = dbConfigured && activeZones.length > 0;
+  const coverageSummary = formatActiveCoverageSummary(activeZones);
   const [destinationSearch, setDestinationSearch] = useState('');
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [fareError, setFareError] = useState<string | null>(null);
   const [guidanceLoading, setGuidanceLoading] = useState(false);
   const [guidanceError, setGuidanceError] = useState<string | null>(null);
-  const [fareGuidanceRequired, setFareGuidanceRequired] = useState(true);
+  const [fareGuidanceRequired, setFareGuidanceRequired] = useState(false);
   const [pickupZoneLabel, setPickupZoneLabel] = useState<string | null>(null);
+  const [destinationZoneLabel, setDestinationZoneLabel] = useState<string | null>(null);
 
   const selectedPickupLandmark = draft.pickupLandmarkId
     ? verifiedDestinations.find((d) => d.id === draft.pickupLandmarkId) ?? null
     : null;
 
+  const matchedPickupZone = selectedPickupLandmark
+    ? activeZones.find((z) => z.id === selectedPickupLandmark.zoneId) ?? null
+    : findActiveZoneForPickup(draft.pickupCoords, activeZones);
+
+  const pickupPinOutsideActiveZones =
+    hasActiveCoverage &&
+    !selectedPickupLandmark &&
+    draft.pickupCoords !== null &&
+    matchedPickupZone === null;
+
   const pickupDisplay =
     draft.pickupNote.trim() ||
     selectedPickupLandmark?.name ||
     (draft.pickupCoords
-      ? `Pin set (${draft.pickupCoords[0].toFixed(4)}, ${draft.pickupCoords[1].toFixed(4)})`
+      ? matchedPickupZone
+        ? `${matchedPickupZone.name} (${draft.pickupCoords[0].toFixed(4)}, ${draft.pickupCoords[1].toFixed(4)})`
+        : `Pin set (${draft.pickupCoords[0].toFixed(4)}, ${draft.pickupCoords[1].toFixed(4)})`
       : '');
+
+  const trimmedDestinationLabel = (draft.destinationLabel ?? '').trim();
+  const matchedDestinationZone = draft.destination
+    ? activeZones.find((z) => z.id === draft.destination!.zoneId) ?? null
+    : draft.destinationCoords
+      ? findActiveZoneForPickup(draft.destinationCoords, activeZones)
+      : draft.destinationZoneId
+        ? activeZones.find((z) => z.id === draft.destinationZoneId) ?? null
+        : null;
+
+  const hasDestination = Boolean(
+    draft.destination ||
+      draft.destinationCoords ||
+      draft.destinationZoneId ||
+      trimmedDestinationLabel
+  );
+
+  const destinationSummary =
+    draft.destination?.name ||
+    trimmedDestinationLabel ||
+    (matchedDestinationZone && draft.destinationCoords
+      ? `${matchedDestinationZone.name} (${draft.destinationCoords[0].toFixed(4)}, ${draft.destinationCoords[1].toFixed(4)})`
+      : matchedDestinationZone?.name) ||
+    (draft.destinationCoords
+      ? `Pinned destination (${draft.destinationCoords[0].toFixed(4)}, ${draft.destinationCoords[1].toFixed(4)})`
+      : '');
+
+  const destinationIsSameZone = Boolean(
+    matchedPickupZone &&
+      matchedDestinationZone &&
+      matchedPickupZone.id === matchedDestinationZone.id
+  );
+
+  const destinationAreaTag = matchedDestinationZone
+    ? destinationIsSameZone
+      ? `${matchedDestinationZone.name} · same zone`
+      : matchedDestinationZone.name
+    : destinationZoneLabel
+      ? destinationZoneLabel
+      : hasDestination
+        ? 'Outside active zones'
+        : null;
 
   const filteredDestinations = verifiedDestinations.filter((d) => {
     const q = destinationSearch.trim().toLowerCase();
@@ -84,9 +148,9 @@ export function CustomerDiscoveryFlow({
     );
   });
 
-  // Fetch real directional fare guidance & validate active-zone coverage on C04
+  // Fetch optional directional fare guidance & validate active-zone pickup coverage on C04
   useEffect(() => {
-    if (step !== 'C04' || !draft.destination) {
+    if (step !== 'C04' || !hasDestination) {
       return;
     }
     if (!draft.pickupCoords && !draft.pickupLandmarkId) {
@@ -108,7 +172,17 @@ export function CustomerDiscoveryFlow({
             pickupLatitude: draft.pickupCoords ? draft.pickupCoords[0] : undefined,
             pickupLongitude: draft.pickupCoords ? draft.pickupCoords[1] : undefined,
             pickupLandmarkId: draft.pickupLandmarkId ?? undefined,
-            destinationLandmarkId: draft.destination!.id,
+            destinationLandmarkId: draft.destination?.id ?? undefined,
+            destinationZoneId:
+              matchedDestinationZone?.id ?? draft.destinationZoneId ?? undefined,
+            destinationLatitude: draft.destinationCoords
+              ? draft.destinationCoords[0]
+              : undefined,
+            destinationLongitude: draft.destinationCoords
+              ? draft.destinationCoords[1]
+              : undefined,
+            destinationLabel:
+              trimmedDestinationLabel || draft.destination?.name || undefined,
           }),
         });
         const data = await res.json();
@@ -116,18 +190,20 @@ export function CustomerDiscoveryFlow({
 
         if (!res.ok) {
           setPickupZoneLabel(null);
+          setDestinationZoneLabel(null);
           onDraftChange((prev) => ({ ...prev, guidance: null }));
           setGuidanceError(
-            data.error || 'Pickup location could not be validated inside an active Ilorin service zone.'
+            data.error || 'Pickup location could not be validated inside an active service zone.'
           );
           return;
         }
 
         setPickupZoneLabel(data.pickupZone?.name ?? null);
+        setDestinationZoneLabel(data.dropoffZone?.name ?? null);
         setFareGuidanceRequired(
           typeof data.fareGuidanceRequired === 'boolean'
             ? data.fareGuidanceRequired
-            : true
+            : false
         );
         const guidance: CustomerFareGuidanceBand | null = data.guidance
           ? {
@@ -163,7 +239,13 @@ export function CustomerDiscoveryFlow({
     };
   }, [
     step,
+    hasDestination,
     draft.destination?.id,
+    draft.destinationZoneId,
+    draft.destinationCoords?.[0],
+    draft.destinationCoords?.[1],
+    trimmedDestinationLabel,
+    matchedDestinationZone?.id,
     draft.pickupLandmarkId,
     draft.pickupCoords?.[0],
     draft.pickupCoords?.[1],
@@ -172,7 +254,7 @@ export function CustomerDiscoveryFlow({
   function handleConfirmPickup() {
     if (!draft.pickupCoords && !draft.pickupLandmarkId) {
       setGpsError(
-        'Place a pin on the Ilorin map, use GPS locate, or select a verified pickup landmark to continue.'
+        'Place a pin inside an active service zone on the map, use GPS locate, or select a verified pickup landmark to continue.'
       );
       return;
     }
@@ -182,8 +264,10 @@ export function CustomerDiscoveryFlow({
   }
 
   async function handleValidateAndSubmitProposal() {
-    if (!draft.destination) {
-      setFareError('Select a verified Ilorin destination before sending your request.');
+    if (!hasDestination) {
+      setFareError(
+        'Set a destination on the map, pick a service zone, or enter a destination place before sending your request.'
+      );
       return;
     }
     if (!draft.pickupCoords && !draft.pickupLandmarkId) {
@@ -210,19 +294,28 @@ export function CustomerDiscoveryFlow({
         <div className="md:col-span-7">
           <div className="relative overflow-hidden rounded-2xl border border-hairline bg-surface p-2 sm:p-3">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
-              <div className="flex items-center gap-2">
-                <Compass className="h-4 w-4 text-brand-navy" aria-hidden="true" />
-                <span className="text-xs font-semibold text-brand-navy">
-                  {BRAND_CONFIG.pilotArea.city} Okada Pilot Area
+              <div className="flex min-w-0 items-center gap-2">
+                <Compass className="h-4 w-4 shrink-0 text-brand-navy" aria-hidden="true" />
+                <span className="truncate text-xs font-semibold text-brand-navy">
+                  {hasActiveCoverage
+                    ? `Active coverage: ${coverageSummary}`
+                    : `${BRAND_CONFIG.pilotArea.city} Service Coverage`}
                 </span>
               </div>
-              <StatusTag tone={dbConfigured ? 'success' : 'warning'}>
-                {dbConfigured ? 'Service active' : 'Setup required'}
+              <StatusTag tone={hasActiveCoverage ? 'success' : 'warning'}>
+                {!dbConfigured
+                  ? 'Setup required'
+                  : hasActiveCoverage
+                    ? activeZones.length === 1
+                      ? '1 active zone'
+                      : `${activeZones.length} active zones`
+                    : 'No active coverage'}
               </StatusTag>
             </div>
             <PilotMapShell
               heightClass="h-[300px] sm:h-[380px] lg:h-[520px]"
               interactivePickup
+              activeZones={activeZones}
               pinPosition={draft.pickupCoords}
               onPinChange={(coords) => {
                 setGpsError(null);
@@ -234,8 +327,35 @@ export function CustomerDiscoveryFlow({
               }}
               showLocateControl
               onLocateError={setGpsError}
-              caption="Tap or drag to place your pickup pin inside an active Ilorin service zone."
+              caption={
+                hasActiveCoverage
+                  ? 'Shaded boundaries show currently active ZOGBEM service zones. Tap or drag to place your pickup pin inside an active zone.'
+                  : 'No active ZOGBEM service zones are currently live on the map.'
+              }
             />
+            {activeZones.length > 0 && (
+              <div
+                aria-label="Active service zones"
+                className="mt-2.5 flex flex-wrap items-center gap-1.5 px-1"
+              >
+                {activeZones.map((zone, index) => {
+                  const style = getServiceZoneVisualStyle(index);
+                  return (
+                    <span
+                      key={zone.id}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: style.stroke }}
+                      />
+                      <span>{zone.name}</span>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
@@ -246,10 +366,17 @@ export function CustomerDiscoveryFlow({
                 variant="primary"
                 size="lg"
                 fullWidth
+                disabled={dbConfigured && !hasActiveCoverage}
                 onClick={() => onStepChange('C02')}
               >
-                <span>Continue to Pickup &amp; Fare Guidance</span>
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                <span>
+                  {dbConfigured && !hasActiveCoverage
+                    ? 'Service coverage currently paused'
+                    : 'Continue to Pickup & Fare Guidance'}
+                </span>
+                {(!dbConfigured || hasActiveCoverage) && (
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                )}
               </Button>
             }
           >
@@ -262,9 +389,17 @@ export function CustomerDiscoveryFlow({
                   Where are you heading?
                 </h1>
                 <p className="mt-1 text-sm text-ink-muted">
-                  Set your pickup in Ilorin, choose a verified destination, and propose your fare.
+                  {hasActiveCoverage
+                    ? `Active now in ${coverageSummary}. Set your pickup inside a shaded service zone, choose any destination (same zone or anywhere outside), and propose your fare.`
+                    : `Set your pickup inside an active ${BRAND_CONFIG.pilotArea.city} service zone, choose any destination, and propose your fare.`}
                 </p>
               </div>
+
+              {dbConfigured && !hasActiveCoverage && (
+                <NoticeBanner tone="warning" title="No active service coverage right now">
+                  There are currently no active ZOGBEM service zones live in the database. Active service boundaries will appear on the map automatically once an administrator activates a service zone.
+                </NoticeBanner>
+              )}
 
               <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-canvas/40">
                 <button
@@ -299,9 +434,11 @@ export function CustomerDiscoveryFlow({
                       Destination
                     </p>
                     <p className="truncate text-sm font-medium text-ink">
-                      {draft.destination
-                        ? `${draft.destination.name} · ${draft.destination.zoneName}`
-                        : 'Select verified destination'}
+                      {destinationSummary
+                        ? destinationAreaTag && !destinationSummary.includes(destinationAreaTag)
+                          ? `${destinationSummary} · ${destinationAreaTag}`
+                          : destinationSummary
+                        : 'Pin on map, pick a zone, or enter any destination'}
                     </p>
                   </div>
                   <ArrowRight className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
@@ -311,11 +448,11 @@ export function CustomerDiscoveryFlow({
               <div className="flex flex-wrap gap-2">
                 <Button variant="secondary" size="sm" onClick={() => onStepChange('C02')}>
                   <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Pin on map</span>
+                  <span>Pin pickup</span>
                 </Button>
                 <Button variant="secondary" size="sm" onClick={() => onStepChange('C03')}>
                   <Compass className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Supported destinations</span>
+                  <span>Set destination</span>
                 </Button>
               </div>
 
@@ -353,15 +490,29 @@ export function CustomerDiscoveryFlow({
           step={1}
           totalSteps={5}
           title="Set your pickup point"
-          subtitle="Tap or drag the pin inside an active Ilorin service zone, or choose a verified pickup landmark fallback."
+          subtitle={
+            hasActiveCoverage
+              ? `Tap or drag the pin inside an active service zone (${coverageSummary}), or choose a verified pickup landmark fallback.`
+              : 'Tap or drag the pin inside an active service zone, or choose a verified pickup landmark fallback.'
+          }
           onBack={() => onStepChange('C01')}
           backLabel="Back to home"
           rightSlot={
-            <StatusTag tone={dbConfigured ? 'success' : 'warning'}>
-              {dbConfigured ? 'Service active' : 'Setup required'}
+            <StatusTag tone={hasActiveCoverage ? 'success' : 'warning'}>
+              {!dbConfigured
+                ? 'Setup required'
+                : hasActiveCoverage
+                  ? 'Service active'
+                  : 'No active coverage'}
             </StatusTag>
           }
         />
+
+        {dbConfigured && !hasActiveCoverage && (
+          <NoticeBanner tone="warning" title="No active service coverage right now">
+            No ZOGBEM service zones are currently active. Pickup validation requires an active service zone.
+          </NoticeBanner>
+        )}
 
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
           <div className="lg:col-span-7">
@@ -369,6 +520,7 @@ export function CustomerDiscoveryFlow({
               <PilotMapShell
                 heightClass="h-[280px] sm:h-[360px] lg:h-[440px]"
                 interactivePickup
+                activeZones={activeZones}
                 pinPosition={draft.pickupCoords}
                 onPinChange={(coords) => {
                   setGpsError(null);
@@ -381,8 +533,31 @@ export function CustomerDiscoveryFlow({
                 pinLabel="Pickup point"
                 showLocateControl
                 onLocateError={setGpsError}
-                caption="Tap anywhere on the map to drop your pickup pin, or drag an existing pin to refine."
+                caption="Shaded boundaries show currently active ZOGBEM service zones. Tap anywhere on the map to drop your pickup pin, or drag an existing pin to refine."
               />
+              {activeZones.length > 0 && (
+                <div
+                  aria-label="Active service zones"
+                  className="mt-2.5 flex flex-wrap items-center gap-1.5"
+                >
+                  {activeZones.map((zone, index) => {
+                    const style = getServiceZoneVisualStyle(index);
+                    return (
+                      <span
+                        key={zone.id}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: style.stroke }}
+                        />
+                        <span>{zone.name}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
             </SurfaceCard>
           </div>
 
@@ -390,9 +565,18 @@ export function CustomerDiscoveryFlow({
             <SurfaceCard kicker="Pickup Details" title="Selected pickup location">
               <div className="space-y-4">
                 <div className="rounded-xl border border-hairline bg-canvas/60 p-3.5">
-                  <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-                    Map pin coordinates
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+                      Map pin coordinates
+                    </p>
+                    {matchedPickupZone ? (
+                      <StatusTag tone="success">
+                        Inside {matchedPickupZone.name}
+                      </StatusTag>
+                    ) : pickupPinOutsideActiveZones ? (
+                      <StatusTag tone="warning">Outside active zones</StatusTag>
+                    ) : null}
+                  </div>
                   <p className="mt-1 font-mono text-sm font-medium text-ink tabular-nums">
                     {draft.pickupCoords
                       ? `${draft.pickupCoords[0].toFixed(5)}, ${draft.pickupCoords[1].toFixed(5)}`
@@ -401,6 +585,12 @@ export function CustomerDiscoveryFlow({
                         : 'No map pin placed yet'}
                   </p>
                 </div>
+
+                {pickupPinOutsideActiveZones && (
+                  <NoticeBanner tone="warning" title="Pin outside active service zones">
+                    Move your pickup pin inside a shaded service boundary ({coverageSummary}) so your request can be matched.
+                  </NoticeBanner>
+                )}
 
                 {verifiedDestinations.length > 0 && (
                   <div className="space-y-1.5">
@@ -493,114 +683,316 @@ export function CustomerDiscoveryFlow({
     );
   }
 
-  // C03 — Supported Destination Selection (Step 02 / 05)
+  // C03 — Flexible Destination Selection (Step 02 / 05)
   if (step === 'C03') {
     return (
-      <div className="mx-auto max-w-3xl space-y-5">
+      <div className="mx-auto max-w-5xl space-y-5">
         <StepProgressHeader
           step={2}
           totalSteps={5}
-          title="Select a supported destination"
-          subtitle="Choose an administrator-verified landmark within the Ilorin pilot service area."
+          title="Set your destination"
+          subtitle="Drop a pin anywhere on the map (inside your pickup zone, another zone, or outside active zones), select an active zone, enter a place name, or pick an optional landmark."
           onBack={() => onStepChange('C02')}
           backLabel="Back to pickup"
+          rightSlot={
+            matchedPickupZone ? (
+              <StatusTag tone="success">
+                Pickup in {matchedPickupZone.name}
+              </StatusTag>
+            ) : pickupPinOutsideActiveZones ? (
+              <StatusTag tone="warning">Pickup outside active zones</StatusTag>
+            ) : undefined
+          }
         />
 
-        <SurfaceCard>
-          <div className="space-y-4">
-            <FormField
-              id="destination-search"
-              label="Search verified landmarks"
-              type="search"
-              value={destinationSearch}
-              onChange={(e) => setDestinationSearch(e.target.value)}
-              placeholder="Search verified Ilorin landmarks or service zones"
-              leftSlot={<Search className="h-4 w-4" aria-hidden="true" />}
-              rightSlot={
-                destinationSearch ? (
-                  <button
-                    type="button"
-                    onClick={() => setDestinationSearch('')}
-                    aria-label="Clear search"
-                    className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
-                  >
-                    <X className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                ) : undefined
-              }
-            />
+        {pickupPinOutsideActiveZones && (
+          <NoticeBanner tone="warning" title="Pickup pin is outside active service zones">
+            Pickup must be inside an active zone ({coverageSummary}), while your destination can be anywhere. Go back to Step 01 to move your pickup pin inside a shaded boundary.
+          </NoticeBanner>
+        )}
 
-            <NoticeBanner tone="warning" title="Pilot coverage boundary">
-              Only administrator-verified landmarks in active Ilorin service zones are selectable. Unverified locations cannot be requested.
-            </NoticeBanner>
-
-            {filteredDestinations.length === 0 ? (
-              <EmptyState
-                title={
-                  verifiedDestinations.length === 0
-                    ? 'No verified pilot destinations published yet'
-                    : 'No destinations match your search'
-                }
-                description={
-                  verifiedDestinations.length === 0
-                    ? 'ZOGBEM does not pre-populate fabricated landmarks. Once an administrator publishes verified Ilorin landmarks, selectable destinations will appear here automatically.'
-                    : 'Try a different landmark or service zone keyword.'
-                }
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
+          <div className="lg:col-span-7">
+            <SurfaceCard padded={false} className="overflow-hidden p-3">
+              <PilotMapShell
+                heightClass="h-[280px] sm:h-[360px] lg:h-[460px]"
+                interactivePickup
+                activeZones={activeZones}
+                pinPosition={draft.destinationCoords ?? null}
+                onPinChange={(coords) => {
+                  const zoneForDest = findActiveZoneForPickup(coords, activeZones);
+                  onDraftChange((prev) => ({
+                    ...prev,
+                    destination: null,
+                    destinationCoords: coords,
+                    destinationZoneId: zoneForDest?.id ?? null,
+                    guidance: null,
+                  }));
+                }}
+                pinLabel="Destination"
+                caption="Tap anywhere on the map to drop your destination pin — inside the same zone, another active zone, or anywhere outside shaded boundaries."
               />
-            ) : (
-              <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline">
-                {filteredDestinations.map((dest) => {
-                  const selected = draft.destination?.id === dest.id;
-                  return (
-                    <button
-                      key={dest.id}
-                      type="button"
-                      onClick={() =>
-                        onDraftChange((prev) => ({
-                          ...prev,
-                          destination: dest,
-                          guidance: null,
-                        }))
-                      }
-                      aria-pressed={selected}
-                      className={`flex min-h-[60px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors ${
-                        selected
-                          ? 'bg-brand-navy-soft text-brand-navy'
-                          : 'bg-surface hover:bg-canvas/60'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-ink">{dest.name}</p>
-                        <p className="mt-0.5 text-xs text-ink-muted">
-                          {dest.zoneName}
-                          {dest.addressNote ? ` · ${dest.addressNote}` : ''}
-                        </p>
-                      </div>
-                      <StatusTag tone={selected ? 'navy' : 'neutral'}>
-                        {selected ? 'Selected' : 'Verified'}
-                      </StatusTag>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="flex flex-col-reverse gap-2.5 border-t border-hairline pt-4 sm:flex-row sm:justify-between">
-              <Button variant="secondary" onClick={() => onStepChange('C02')}>
-                Edit pickup
-              </Button>
-              <Button
-                variant="accent"
-                size="lg"
-                disabled={!draft.destination}
-                onClick={() => onStepChange('C04')}
-              >
-                <span>Continue to Fare Guidance</span>
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </Button>
-            </div>
+              {activeZones.length > 0 && (
+                <div
+                  aria-label="Active service zones"
+                  className="mt-2.5 flex flex-wrap items-center gap-1.5"
+                >
+                  {activeZones.map((zone, index) => {
+                    const style = getServiceZoneVisualStyle(index);
+                    return (
+                      <span
+                        key={zone.id}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: style.stroke }}
+                        />
+                        <span>{zone.name}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </SurfaceCard>
           </div>
-        </SurfaceCard>
+
+          <div className="space-y-4 lg:col-span-5">
+            <SurfaceCard kicker="Destination Details" title="Where are you heading?">
+              <div className="space-y-4">
+                <div className="rounded-xl border border-hairline bg-canvas/60 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+                      Selected destination
+                    </p>
+                    {matchedDestinationZone ? (
+                      <StatusTag tone="success">
+                        {destinationIsSameZone
+                          ? `Inside ${matchedDestinationZone.name} (same zone)`
+                          : `Inside ${matchedDestinationZone.name}`}
+                      </StatusTag>
+                    ) : hasDestination ? (
+                      <StatusTag tone="navy">Outside active zones (allowed)</StatusTag>
+                    ) : null}
+                  </div>
+                  <p className="mt-1 text-sm font-medium text-ink">
+                    {destinationSummary || 'Tap the map, choose a zone, or type a place below'}
+                  </p>
+                  {draft.destinationCoords && (
+                    <p className="mt-0.5 font-mono text-xs text-ink-muted tabular-nums">
+                      Pin: {draft.destinationCoords[0].toFixed(5)},{' '}
+                      {draft.destinationCoords[1].toFixed(5)}
+                    </p>
+                  )}
+                </div>
+
+                <FormField
+                  id="customer-destination-label"
+                  label="Destination place or address"
+                  value={draft.destinationLabel ?? ''}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    onDraftChange((prev) => ({
+                      ...prev,
+                      destination:
+                        prev.destination && prev.destination.name === nextVal.trim()
+                          ? prev.destination
+                          : null,
+                      destinationLabel: nextVal,
+                      guidance: null,
+                    }));
+                  }}
+                  placeholder="e.g. Fate Roundabout, Main Gate, Beside GTBank"
+                  helperText="Enter any destination inside or outside active service zones. Landmarks are optional."
+                  maxLength={160}
+                  rightSlot={
+                    draft.destinationLabel ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onDraftChange((prev) => ({
+                            ...prev,
+                            destination: null,
+                            destinationLabel: '',
+                            guidance: null,
+                          }))
+                        }
+                        aria-label="Clear destination name"
+                        className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
+                      >
+                        <X className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    ) : undefined
+                  }
+                />
+
+                {activeZones.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold tracking-wide text-ink-muted uppercase">
+                      Quick-select an active service zone (same zone allowed)
+                    </p>
+                    <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline">
+                      {activeZones.map((zone, index) => {
+                        const style = getServiceZoneVisualStyle(index);
+                        const isSameAsPickup = matchedPickupZone?.id === zone.id;
+                        const isSelectedZone =
+                          !draft.destination && draft.destinationZoneId === zone.id;
+                        return (
+                          <button
+                            key={zone.id}
+                            type="button"
+                            aria-pressed={isSelectedZone}
+                            onClick={() => {
+                              const centerCoords: [number, number] | null =
+                                zone.centroid
+                                  ? [zone.centroid.latitude, zone.centroid.longitude]
+                                  : null;
+                              onDraftChange((prev) => ({
+                                ...prev,
+                                destination: null,
+                                destinationZoneId: zone.id,
+                                destinationLabel:
+                                  (prev.destinationLabel ?? '').trim() &&
+                                  !activeZones.some(
+                                    (z) => z.name === (prev.destinationLabel ?? '').trim()
+                                  )
+                                    ? prev.destinationLabel
+                                    : zone.name,
+                                destinationCoords:
+                                  prev.destinationCoords &&
+                                  findActiveZoneForPickup(
+                                    prev.destinationCoords,
+                                    activeZones
+                                  )?.id === zone.id
+                                    ? prev.destinationCoords
+                                    : centerCoords,
+                                guidance: null,
+                              }));
+                            }}
+                            className={`flex min-h-[52px] w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors ${
+                              isSelectedZone
+                                ? 'bg-brand-navy-soft text-brand-navy'
+                                : 'bg-surface hover:bg-canvas/60'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <span
+                                aria-hidden="true"
+                                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: style.stroke }}
+                              />
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-semibold text-ink">
+                                  {zone.name}
+                                </p>
+                                <p className="text-xs text-ink-muted">
+                                  {isSameAsPickup
+                                    ? 'Same zone as pickup · tap map to pinpoint exact spot'
+                                    : 'Active service zone · tap map to pinpoint exact spot'}
+                                </p>
+                              </div>
+                            </div>
+                            <StatusTag tone={isSelectedZone ? 'navy' : 'neutral'}>
+                              {isSelectedZone ? 'Selected' : 'Zone'}
+                            </StatusTag>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {verifiedDestinations.length > 0 && (
+                  <div className="space-y-2 border-t border-hairline pt-3">
+                    <FormField
+                      id="destination-search"
+                      label="Optional verified landmarks"
+                      type="search"
+                      value={destinationSearch}
+                      onChange={(e) => setDestinationSearch(e.target.value)}
+                      placeholder="Filter optional landmarks..."
+                      leftSlot={<Search className="h-4 w-4" aria-hidden="true" />}
+                      rightSlot={
+                        destinationSearch ? (
+                          <button
+                            type="button"
+                            onClick={() => setDestinationSearch('')}
+                            aria-label="Clear search"
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
+                          >
+                            <X className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                        ) : undefined
+                      }
+                    />
+                    {filteredDestinations.length > 0 && (
+                      <div className="max-h-52 divide-y divide-hairline overflow-y-auto rounded-xl border border-hairline">
+                        {filteredDestinations.map((dest) => {
+                          const selected = draft.destination?.id === dest.id;
+                          return (
+                            <button
+                              key={dest.id}
+                              type="button"
+                              onClick={() =>
+                                onDraftChange((prev) => ({
+                                  ...prev,
+                                  destination: dest,
+                                  destinationZoneId: dest.zoneId,
+                                  destinationLabel: dest.name,
+                                  destinationCoords:
+                                    dest.latitude !== undefined &&
+                                    dest.longitude !== undefined
+                                      ? [dest.latitude, dest.longitude]
+                                      : prev.destinationCoords ?? null,
+                                  guidance: null,
+                                }))
+                              }
+                              aria-pressed={selected}
+                              className={`flex min-h-[54px] w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors ${
+                                selected
+                                  ? 'bg-brand-navy-soft text-brand-navy'
+                                  : 'bg-surface hover:bg-canvas/60'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-semibold text-ink">
+                                  {dest.name}
+                                </p>
+                                <p className="mt-0.5 truncate text-xs text-ink-muted">
+                                  {dest.zoneName}
+                                  {dest.addressNote ? ` · ${dest.addressNote}` : ''}
+                                </p>
+                              </div>
+                              <StatusTag tone={selected ? 'navy' : 'neutral'}>
+                                {selected ? 'Selected' : 'Landmark'}
+                              </StatusTag>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-col-reverse gap-2.5 border-t border-hairline pt-4 sm:flex-row sm:justify-between">
+                  <Button variant="secondary" onClick={() => onStepChange('C02')}>
+                    Edit pickup
+                  </Button>
+                  <Button
+                    variant="accent"
+                    size="lg"
+                    disabled={!hasDestination}
+                    onClick={() => onStepChange('C04')}
+                  >
+                    <span>Continue to Fare Guidance</span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+            </SurfaceCard>
+          </div>
+        </div>
       </div>
     );
   }
@@ -634,16 +1026,18 @@ export function CustomerDiscoveryFlow({
                 Destination
               </dt>
               <dd className="font-medium text-ink">
-                {draft.destination
-                  ? `${draft.destination.name} (${draft.destination.zoneName})`
-                  : 'Awaiting verified landmark selection'}
+                {destinationSummary
+                  ? destinationAreaTag && !destinationSummary.includes(destinationAreaTag)
+                    ? `${destinationSummary} (${destinationAreaTag})`
+                    : destinationSummary
+                  : 'Destination not set yet'}
               </dd>
             </div>
           </dl>
         </SurfaceCard>
 
         {guidanceError && (
-          <NoticeBanner tone="danger" title="Outside active pilot coverage">
+          <NoticeBanner tone="danger" title="Outside active pickup coverage">
             {guidanceError}
           </NoticeBanner>
         )}
@@ -665,7 +1059,7 @@ export function CustomerDiscoveryFlow({
           {guidanceLoading ? (
             <div className="mt-4 flex items-center gap-2 text-sm text-ink-muted">
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              <span>Checking active service zone &amp; directional fare guidance...</span>
+              <span>Checking active pickup coverage &amp; optional fare guidance...</span>
             </div>
           ) : draft.guidance ? (
             <div className="mt-3 space-y-2">
@@ -681,12 +1075,10 @@ export function CustomerDiscoveryFlow({
           ) : (
             <div className="mt-3 space-y-1.5">
               <p className="text-base font-semibold text-ink">
-                No published directional fare guidance for this direction yet
+                No published directional fare guide for this trip yet
               </p>
               <p className="text-sm leading-relaxed text-ink-muted">
-                {fareGuidanceRequired
-                  ? 'Active directional fare guidance is required before submitting a ride request for this route or zone pair. Choose another supported destination.'
-                  : 'You can still propose your own whole Naira fare on the next step. ZOGBEM never invents placeholder fare ranges.'}
+                You can propose your own fair whole-Naira fare on the next step — directional guides are optional and indicative only.
               </p>
             </div>
           )}
@@ -706,7 +1098,7 @@ export function CustomerDiscoveryFlow({
             disabled={
               guidanceLoading ||
               Boolean(guidanceError) ||
-              !draft.destination ||
+              !hasDestination ||
               (fareGuidanceRequired && !draft.guidance)
             }
             onClick={() => onStepChange('C05')}
@@ -768,7 +1160,7 @@ export function CustomerDiscoveryFlow({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-ink">
                 {pickupDisplay || 'Pickup not set'} →{' '}
-                {draft.destination?.name ?? 'Destination not selected'}
+                {destinationSummary || 'Destination not set'}
               </span>
               <span className="text-ink-muted tabular-nums">
                 {draft.guidance
