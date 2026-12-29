@@ -1,7 +1,7 @@
 'use client';
 
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
-import { getSupabaseBrowserClient } from '@/lib/supabase/client';
+import { getSupabaseCustomerBrowserClient } from '@/lib/supabase/client';
 
 export interface CustomerRealtimeSubscriptionConfig {
   channelName: string;
@@ -68,7 +68,7 @@ export async function subscribeToCustomerRideRequests(params: {
   onEvent: (payload: unknown) => void;
   client?: SupabaseClient | null;
 }): Promise<RealtimeChannel | null> {
-  const supabase = params.client ?? getSupabaseBrowserClient();
+  const supabase = params.client ?? getSupabaseCustomerBrowserClient();
   if (!supabase) {
     return null;
   }
@@ -116,7 +116,7 @@ export async function subscribeToCustomerOffers(params: {
   onEvent: (payload: unknown) => void;
   client?: SupabaseClient | null;
 }): Promise<RealtimeChannel | null> {
-  const supabase = params.client ?? getSupabaseBrowserClient();
+  const supabase = params.client ?? getSupabaseCustomerBrowserClient();
   if (!supabase) {
     return null;
   }

@@ -8,7 +8,7 @@ import {
   Phone,
   Star,
 } from 'lucide-react';
-import { PilotMapShell } from '@/components/map/PilotMapShell';
+import { JourneyRoutesPanel } from '@/components/map/JourneyRoutesPanel';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { NoticeBanner } from '@/components/ui/NoticeBanner';
@@ -79,6 +79,20 @@ export function RiderTripOperations({
   const [comment, setComment] = useState('');
 
   const customerName = ride.matchedCustomerName ?? 'Customer';
+  const ridePickupCoords: [number, number] | null =
+    ride.pickupLatitude !== null &&
+    ride.pickupLatitude !== undefined &&
+    ride.pickupLongitude !== null &&
+    ride.pickupLongitude !== undefined
+      ? [ride.pickupLatitude, ride.pickupLongitude]
+      : null;
+  const rideDropoffCoords: [number, number] | null =
+    ride.dropoffLatitude !== null &&
+    ride.dropoffLatitude !== undefined &&
+    ride.dropoffLongitude !== null &&
+    ride.dropoffLongitude !== undefined
+      ? [ride.dropoffLatitude, ride.dropoffLongitude]
+      : null;
 
   async function handleConfirmCancel() {
     const trimmed = cancelReason.trim();
@@ -165,21 +179,14 @@ export function RiderTripOperations({
           </NoticeBanner>
         )}
 
-        <SurfaceCard padded={false} className="overflow-hidden p-3">
-          <PilotMapShell
-            heightClass="h-52 sm:h-60"
-            pinPosition={
-              ride.pickupLatitude !== null &&
-              ride.pickupLatitude !== undefined &&
-              ride.pickupLongitude !== null &&
-              ride.pickupLongitude !== undefined
-                ? [ride.pickupLatitude, ride.pickupLongitude]
-                : null
-            }
-            pinLabel="Customer pickup"
-            caption="Unlocked customer pickup coordinates in Ilorin."
-          />
-        </SurfaceCard>
+        <JourneyRoutesPanel
+          rideId={ride.id}
+          portal="rider"
+          pickupCoords={ridePickupCoords}
+          dropoffCoords={rideDropoffCoords}
+          pickupLabel={ride.exactPickupNote ?? ride.pickupAreaLabel}
+          destinationLabel={ride.destinationLabel}
+        />
 
         <SurfaceCard>
           <div className="space-y-4">
@@ -270,6 +277,15 @@ export function RiderTripOperations({
           </NoticeBanner>
         )}
 
+        <JourneyRoutesPanel
+          rideId={ride.id}
+          portal="rider"
+          pickupCoords={ridePickupCoords}
+          dropoffCoords={rideDropoffCoords}
+          pickupLabel={ride.exactPickupNote ?? ride.pickupAreaLabel}
+          destinationLabel={ride.destinationLabel}
+        />
+
         <SurfaceCard>
           <div className="space-y-4">
             <div className="rounded-xl border border-status-success-border bg-status-success-soft p-4">
@@ -281,7 +297,17 @@ export function RiderTripOperations({
               </p>
               <p className="mt-1 text-xs text-ink-muted">
                 Destination: {ride.destinationLabel}
+                {ride.dropoffZoneName ? ` (${ride.dropoffZoneName})` : ''}
               </p>
+              {ride.dropoffLatitude !== null &&
+                ride.dropoffLatitude !== undefined &&
+                ride.dropoffLongitude !== null &&
+                ride.dropoffLongitude !== undefined && (
+                  <p className="mt-1 font-mono text-xs text-ink-muted tabular-nums">
+                    Destination GPS: {ride.dropoffLatitude.toFixed(5)},{' '}
+                    {ride.dropoffLongitude.toFixed(5)}
+                  </p>
+                )}
             </div>
 
             <div className="flex items-center justify-between rounded-xl border border-hairline bg-canvas/50 p-4">
@@ -354,6 +380,16 @@ export function RiderTripOperations({
           </NoticeBanner>
         )}
 
+        <JourneyRoutesPanel
+          rideId={ride.id}
+          portal="rider"
+          pickupCoords={ridePickupCoords}
+          dropoffCoords={rideDropoffCoords}
+          pickupLabel={ride.exactPickupNote ?? ride.pickupAreaLabel}
+          destinationLabel={ride.destinationLabel}
+          rideInProgress
+        />
+
         <SurfaceCard>
           <div className="space-y-5">
             <TimelineStepper
@@ -386,7 +422,27 @@ export function RiderTripOperations({
               <div className="flex justify-between gap-4">
                 <dt className="text-ink-muted">Destination</dt>
                 <dd className="text-right font-semibold text-ink">
-                  {ride.destinationLabel}
+                  <div>{ride.destinationLabel}</div>
+                  {ride.dropoffZoneName && (
+                    <div className="mt-0.5 text-xs font-normal text-ink-muted">
+                      {ride.dropoffZoneName}
+                    </div>
+                  )}
+                  {ride.dropoffNote &&
+                    ride.dropoffNote.trim() !== ride.destinationLabel.trim() && (
+                      <div className="mt-0.5 text-xs font-normal text-ink-muted">
+                        Note: {ride.dropoffNote}
+                      </div>
+                    )}
+                  {ride.dropoffLatitude !== null &&
+                    ride.dropoffLatitude !== undefined &&
+                    ride.dropoffLongitude !== null &&
+                    ride.dropoffLongitude !== undefined && (
+                      <div className="mt-0.5 font-mono text-xs font-normal text-ink-muted tabular-nums">
+                        GPS: {ride.dropoffLatitude.toFixed(5)},{' '}
+                        {ride.dropoffLongitude.toFixed(5)}
+                      </div>
+                    )}
                 </dd>
               </div>
             </dl>

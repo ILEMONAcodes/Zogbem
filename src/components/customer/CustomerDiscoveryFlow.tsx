@@ -3,16 +3,23 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  Clock,
   Compass,
   Loader2,
   MapPin,
   Navigation,
+  RefreshCw,
+  Route,
   Search,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { BRAND_CONFIG } from '@/config/brand';
 import { PilotMapShell } from '@/components/map/PilotMapShell';
+import type {
+  MapMarkerOverlay,
+  MapRouteOverlay,
+} from '@/components/map/PilotMapCanvas';
 import { BottomSheet } from '@/components/ui/BottomSheet';
 import { Button } from '@/components/ui/Button';
 import { FareInput } from '@/components/ui/FareInput';
@@ -26,6 +33,13 @@ import {
   formatActiveCoverageSummary,
   getServiceZoneVisualStyle,
 } from '@/lib/marketplace/customer-coverage';
+import {
+  createUnavailableRouteSegment,
+  formatRouteDistanceKm,
+  formatRouteDurationMin,
+  formatRouteProfileLabel,
+  type RoadRouteSegment,
+} from '@/lib/marketplace/routing-types';
 import {
   formatNaira,
   type CustomerActiveServiceZone,
@@ -69,9 +83,15 @@ export function CustomerDiscoveryFlow({
   const [fareError, setFareError] = useState<string | null>(null);
   const [guidanceLoading, setGuidanceLoading] = useState(false);
   const [guidanceError, setGuidanceError] = useState<string | null>(null);
+  const [guidanceErrorKind, setGuidanceErrorKind] = useState<
+    'coverage' | 'network' | 'request' | null
+  >(null);
+  const [guidanceRetryCount, setGuidanceRetryCount] = useState(0);
   const [fareGuidanceRequired, setFareGuidanceRequired] = useState(false);
   const [pickupZoneLabel, setPickupZoneLabel] = useState<string | null>(null);
   const [destinationZoneLabel, setDestinationZoneLabel] = useState<string | null>(null);
+  const [routePreviewLoading, setRoutePreviewLoading] = useState(false);
+  const [routePreviewRetryCount, setRoutePreviewRetryCount] = useState(0);
 
   const selectedPickupLandmark = draft.pickupLandmarkId
     ? verifiedDestinations.find((d) => d.id === draft.pickupLandmarkId) ?? null
@@ -148,6 +168,89 @@ export function CustomerDiscoveryFlow({
     );
   });
 
+  // Fetch actual road-route preview (km, indicative duration, road polyline)
+  // using the customer's actual pickup & destination coordinates — kept strictly
+  // separate from directional fare guidance and never substituting landmarks.
+  const pickupLat = draft.pickupCoords?.[0] ?? null;
+  const pickupLng = draft.pickupCoords?.[1] ?? null;
+  const destLat = draft.destinationCoords?.[0] ?? null;
+  const destLng = draft.destinationCoords?.[1] ?? null;
+
+  useEffect(() => {
+    if (step !== 'C03' && step !== 'C04') {
+      return;
+    }
+    if (
+      pickupLat === null ||
+      pickupLng === null ||
+      destLat === null ||
+      destLng === null
+    ) {
+      onDraftChange((prev) =>
+        prev.routePreview ? { ...prev, routePreview: null } : prev
+      );
+      setRoutePreviewLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    async function loadRoutePreview() {
+      setRoutePreviewLoading(true);
+      try {
+        const res = await fetch('/api/routing/preview', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'ZOGBEM',
+          },
+          body: JSON.stringify({
+            pickupLatitude: pickupLat,
+            pickupLongitude: pickupLng,
+            destinationLatitude: destLat,
+            destinationLongitude: destLng,
+          }),
+        });
+        const data = await res.json().catch(() => null);
+        if (cancelled) return;
+
+        if (!res.ok || !data?.route) {
+          onDraftChange((prev) => ({
+            ...prev,
+            routePreview: createUnavailableRouteSegment(
+              typeof data?.error === 'string' && data.error.trim()
+                ? data.error
+                : 'Road route preview is temporarily unavailable. You can still continue to fare guidance.'
+            ),
+          }));
+          return;
+        }
+
+        onDraftChange((prev) => ({
+          ...prev,
+          routePreview: data.route as RoadRouteSegment,
+        }));
+      } catch {
+        if (!cancelled) {
+          onDraftChange((prev) => ({
+            ...prev,
+            routePreview: createUnavailableRouteSegment(
+              'Could not reach the road routing service right now. You can still continue to fare guidance.'
+            ),
+          }));
+        }
+      } finally {
+        if (!cancelled) {
+          setRoutePreviewLoading(false);
+        }
+      }
+    }
+
+    void loadRoutePreview();
+    return () => {
+      cancelled = true;
+    };
+  }, [step, pickupLat, pickupLng, destLat, destLng, routePreviewRetryCount]);
+
   // Fetch optional directional fare guidance & validate active-zone pickup coverage on C04
   useEffect(() => {
     if (step !== 'C04' || !hasDestination) {
@@ -161,70 +264,112 @@ export function CustomerDiscoveryFlow({
     async function loadGuidance() {
       setGuidanceLoading(true);
       setGuidanceError(null);
+      setGuidanceErrorKind(null);
+
+      const requestPayload = JSON.stringify({
+        pickupLatitude: draft.pickupCoords ? draft.pickupCoords[0] : undefined,
+        pickupLongitude: draft.pickupCoords ? draft.pickupCoords[1] : undefined,
+        pickupLandmarkId: draft.pickupLandmarkId ?? undefined,
+        destinationLandmarkId: draft.destination?.id ?? undefined,
+        destinationZoneId:
+          matchedDestinationZone?.id ?? draft.destinationZoneId ?? undefined,
+        destinationLatitude: draft.destinationCoords
+          ? draft.destinationCoords[0]
+          : undefined,
+        destinationLongitude: draft.destinationCoords
+          ? draft.destinationCoords[1]
+          : undefined,
+        destinationLabel:
+          trimmedDestinationLabel || draft.destination?.name || undefined,
+      });
+
+      const maxAttempts = 2;
       try {
-        const res = await fetch('/api/customer/fare-guidance', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'ZOGBEM',
-          },
-          body: JSON.stringify({
-            pickupLatitude: draft.pickupCoords ? draft.pickupCoords[0] : undefined,
-            pickupLongitude: draft.pickupCoords ? draft.pickupCoords[1] : undefined,
-            pickupLandmarkId: draft.pickupLandmarkId ?? undefined,
-            destinationLandmarkId: draft.destination?.id ?? undefined,
-            destinationZoneId:
-              matchedDestinationZone?.id ?? draft.destinationZoneId ?? undefined,
-            destinationLatitude: draft.destinationCoords
-              ? draft.destinationCoords[0]
-              : undefined,
-            destinationLongitude: draft.destinationCoords
-              ? draft.destinationCoords[1]
-              : undefined,
-            destinationLabel:
-              trimmedDestinationLabel || draft.destination?.name || undefined,
-          }),
-        });
-        const data = await res.json();
-        if (cancelled) return;
-
-        if (!res.ok) {
-          setPickupZoneLabel(null);
-          setDestinationZoneLabel(null);
-          onDraftChange((prev) => ({ ...prev, guidance: null }));
-          setGuidanceError(
-            data.error || 'Pickup location could not be validated inside an active service zone.'
-          );
-          return;
-        }
-
-        setPickupZoneLabel(data.pickupZone?.name ?? null);
-        setDestinationZoneLabel(data.dropoffZone?.name ?? null);
-        setFareGuidanceRequired(
-          typeof data.fareGuidanceRequired === 'boolean'
-            ? data.fareGuidanceRequired
-            : false
-        );
-        const guidance: CustomerFareGuidanceBand | null = data.guidance
-          ? {
-              minFareNgn: data.guidance.minFareNgn,
-              recommendedFareNgn: data.guidance.recommendedFareNgn,
-              maxFareNgn: data.guidance.maxFareNgn,
-              source: data.guidance.source,
-              directionLabel: data.guidance.directionLabel,
+        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+          let res: Response;
+          try {
+            res = await fetch('/api/customer/fare-guidance', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'ZOGBEM',
+              },
+              body: requestPayload,
+            });
+          } catch {
+            if (attempt < maxAttempts && !cancelled) {
+              await new Promise((resolve) => setTimeout(resolve, 600));
+              continue;
             }
-          : null;
+            if (!cancelled) {
+              setGuidanceErrorKind('network');
+              setGuidanceError(
+                'Could not reach the fare guidance service right now. Tap Retry to try again.'
+              );
+            }
+            return;
+          }
 
-        onDraftChange((prev) => ({
-          ...prev,
-          guidance,
-          proposedFareNgn:
-            prev.proposedFareNgn ||
-            (guidance ? String(guidance.recommendedFareNgn) : ''),
-        }));
-      } catch {
-        if (!cancelled) {
-          setGuidanceError('Network error while retrieving directional fare guidance.');
+          const data = await res.json().catch(() => null);
+          if (cancelled) return;
+
+          const isTransientServerFailure = res.status >= 500 || !data;
+          if (isTransientServerFailure && attempt < maxAttempts) {
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            continue;
+          }
+
+          if (!res.ok) {
+            setPickupZoneLabel(null);
+            setDestinationZoneLabel(null);
+            onDraftChange((prev) => ({ ...prev, guidance: null }));
+            if (res.status === 422 || data?.inServiceArea === false) {
+              setGuidanceErrorKind('coverage');
+              setGuidanceError(
+                data?.error ||
+                  'Pickup location could not be validated inside an active service zone.'
+              );
+            } else if (isTransientServerFailure) {
+              setGuidanceErrorKind('network');
+              setGuidanceError(
+                data?.error ||
+                  'Fare guidance service was temporarily unavailable. Tap Retry to try again.'
+              );
+            } else {
+              setGuidanceErrorKind('request');
+              setGuidanceError(
+                data?.error ||
+                  'Unable to validate this route right now. Please check your pickup and destination.'
+              );
+            }
+            return;
+          }
+
+          setPickupZoneLabel(data.pickupZone?.name ?? null);
+          setDestinationZoneLabel(data.dropoffZone?.name ?? null);
+          setFareGuidanceRequired(
+            typeof data.fareGuidanceRequired === 'boolean'
+              ? data.fareGuidanceRequired
+              : false
+          );
+          const guidance: CustomerFareGuidanceBand | null = data.guidance
+            ? {
+                minFareNgn: data.guidance.minFareNgn,
+                recommendedFareNgn: data.guidance.recommendedFareNgn,
+                maxFareNgn: data.guidance.maxFareNgn,
+                source: data.guidance.source,
+                directionLabel: data.guidance.directionLabel,
+              }
+            : null;
+
+          onDraftChange((prev) => ({
+            ...prev,
+            guidance,
+            proposedFareNgn:
+              prev.proposedFareNgn ||
+              (guidance ? String(guidance.recommendedFareNgn) : ''),
+          }));
+          return;
         }
       } finally {
         if (!cancelled) {
@@ -249,6 +394,7 @@ export function CustomerDiscoveryFlow({
     draft.pickupLandmarkId,
     draft.pickupCoords?.[0],
     draft.pickupCoords?.[1],
+    guidanceRetryCount,
   ]);
 
   function handleConfirmPickup() {
@@ -323,6 +469,7 @@ export function CustomerDiscoveryFlow({
                   ...prev,
                   pickupCoords: coords,
                   pickupLandmarkId: null,
+                  routePreview: null,
                 }));
               }}
               showLocateControl
@@ -528,6 +675,7 @@ export function CustomerDiscoveryFlow({
                     ...prev,
                     pickupCoords: coords,
                     pickupLandmarkId: null,
+                    routePreview: null,
                   }));
                 }}
                 pinLabel="Pickup point"
@@ -616,6 +764,7 @@ export function CustomerDiscoveryFlow({
                             lm && lm.latitude !== undefined && lm.longitude !== undefined
                               ? [lm.latitude, lm.longitude]
                               : prev.pickupCoords,
+                          routePreview: null,
                         }));
                       }}
                       className="min-h-[44px] w-full rounded-xl border border-hairline bg-surface px-3.5 text-sm text-ink focus:border-brand-navy focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-brand-amber"
@@ -683,8 +832,32 @@ export function CustomerDiscoveryFlow({
     );
   }
 
-  // C03 — Flexible Destination Selection (Step 02 / 05)
+  // C03 — Flexible Destination Selection & Pre-Pricing Road Route Preview (Step 02 / 05)
   if (step === 'C03') {
+    const c03RouteOverlays: MapRouteOverlay[] =
+      draft.routePreview?.status === 'ok' && draft.routePreview.geometry.length >= 2
+        ? [
+            {
+              id: 'customer-preview-route',
+              coordinates: draft.routePreview.geometry,
+              color: '#0F2A43',
+              weight: 5,
+              opacity: 0.92,
+            },
+          ]
+        : [];
+
+    const c03ExtraMarkers: MapMarkerOverlay[] = draft.pickupCoords
+      ? [
+          {
+            id: 'customer-selected-pickup',
+            position: draft.pickupCoords,
+            label: 'Pickup',
+            tone: 'navy',
+          },
+        ]
+      : [];
+
     return (
       <div className="mx-auto max-w-5xl space-y-5">
         <StepProgressHeader
@@ -718,6 +891,10 @@ export function CustomerDiscoveryFlow({
                 heightClass="h-[280px] sm:h-[360px] lg:h-[460px]"
                 interactivePickup
                 activeZones={activeZones}
+                fitActiveZones={c03RouteOverlays.length === 0}
+                routeOverlays={c03RouteOverlays}
+                extraMarkers={c03ExtraMarkers}
+                fitRoutes={c03RouteOverlays.length > 0}
                 pinPosition={draft.destinationCoords ?? null}
                 onPinChange={(coords) => {
                   const zoneForDest = findActiveZoneForPickup(coords, activeZones);
@@ -727,10 +904,15 @@ export function CustomerDiscoveryFlow({
                     destinationCoords: coords,
                     destinationZoneId: zoneForDest?.id ?? null,
                     guidance: null,
+                    routePreview: null,
                   }));
                 }}
                 pinLabel="Destination"
-                caption="Tap anywhere on the map to drop your destination pin — inside the same zone, another active zone, or anywhere outside shaded boundaries."
+                caption={
+                  draft.routePreview?.status === 'ok'
+                    ? 'Solid navy line shows the suggested road route between your actual pickup pin and destination pin. Tap or drag to adjust your destination.'
+                    : 'Tap anywhere on the map to drop your destination pin — inside the same zone, another active zone, or anywhere outside shaded boundaries.'
+                }
               />
               {activeZones.length > 0 && (
                 <div
@@ -975,6 +1157,77 @@ export function CustomerDiscoveryFlow({
                   </div>
                 )}
 
+                <div className="rounded-xl border border-hairline bg-canvas/60 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+                      <Route className="h-3.5 w-3.5 text-brand-navy" aria-hidden="true" />
+                      <span>Road Route Preview</span>
+                    </span>
+                    {routePreviewLoading ? (
+                      <StatusTag tone="navy">Calculating...</StatusTag>
+                    ) : draft.routePreview?.status === 'ok' ? (
+                      <StatusTag tone="success">
+                        {formatRouteDistanceKm(draft.routePreview.distanceKm)} ·{' '}
+                        {formatRouteDurationMin(draft.routePreview.durationMinutes)}
+                      </StatusTag>
+                    ) : draft.destinationCoords && draft.pickupCoords ? (
+                      <StatusTag tone="warning">Unavailable</StatusTag>
+                    ) : (
+                      <StatusTag tone="neutral">Pin required</StatusTag>
+                    )}
+                  </div>
+
+                  {routePreviewLoading ? (
+                    <div className="mt-2 flex items-center gap-2 text-xs text-ink-muted">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-navy" aria-hidden="true" />
+                      <span>Calculating actual road distance and journey duration...</span>
+                    </div>
+                  ) : draft.routePreview?.status === 'ok' ? (
+                    <div className="mt-2 space-y-1.5">
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="rounded-lg border border-hairline bg-surface px-2.5 py-2">
+                          <p className="text-[10px] font-semibold tracking-wider text-ink-muted uppercase">
+                            Road distance
+                          </p>
+                          <p className="mt-0.5 text-sm font-bold text-brand-navy tabular-nums">
+                            {formatRouteDistanceKm(draft.routePreview.distanceKm)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-hairline bg-surface px-2.5 py-2">
+                          <p className="text-[10px] font-semibold tracking-wider text-ink-muted uppercase">
+                            Indicative ride time
+                          </p>
+                          <p className="mt-0.5 text-sm font-bold text-brand-navy tabular-nums">
+                            {formatRouteDurationMin(draft.routePreview.durationMinutes)}
+                          </p>
+                        </div>
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-ink-muted">
+                        {formatRouteProfileLabel(draft.routePreview.profile)} between your exact pickup and destination pins. Route preview is separate from fare pricing.
+                      </p>
+                    </div>
+                  ) : draft.destinationCoords && draft.pickupCoords ? (
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs leading-relaxed text-ink-muted">
+                        {draft.routePreview?.unavailableReason ??
+                          'Road route preview could not be calculated right now. You can still proceed to fare guidance.'}
+                      </p>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setRoutePreviewRetryCount((c) => c + 1)}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Retry</span>
+                      </Button>
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-xs leading-relaxed text-ink-muted">
+                      Drop a destination pin on the map (or select a zone/landmark with coordinates) to preview actual road distance and indicative duration before fare guidance.
+                    </p>
+                  )}
+                </div>
+
                 <div className="flex flex-col-reverse gap-2.5 border-t border-hairline pt-4 sm:flex-row sm:justify-between">
                   <Button variant="secondary" onClick={() => onStepChange('C02')}>
                     Edit pickup
@@ -999,45 +1252,137 @@ export function CustomerDiscoveryFlow({
 
   // C04 — Indicative Fare Guidance (Step 03 / 05)
   if (step === 'C04') {
+    const c04RouteOverlays: MapRouteOverlay[] =
+      draft.routePreview?.status === 'ok' && draft.routePreview.geometry.length >= 2
+        ? [
+            {
+              id: 'c04-road-route',
+              coordinates: draft.routePreview.geometry,
+              color: '#0F2A43',
+              weight: 5,
+              opacity: 0.92,
+            },
+          ]
+        : [];
+
+    const c04ExtraMarkers: MapMarkerOverlay[] = [];
+    if (draft.pickupCoords) {
+      c04ExtraMarkers.push({
+        id: 'c04-pickup',
+        position: draft.pickupCoords,
+        label: 'Pickup',
+        tone: 'navy',
+      });
+    }
+    if (draft.destinationCoords) {
+      c04ExtraMarkers.push({
+        id: 'c04-destination',
+        position: draft.destinationCoords,
+        label: 'Destination',
+        tone: 'amber',
+      });
+    }
+
     return (
       <div className="mx-auto max-w-3xl space-y-5">
         <StepProgressHeader
           step={3}
           totalSteps={5}
           title="Indicative fare guidance"
-          subtitle="Directional NGN guidance helps you propose a fair price. Final fare is always mutually agreed."
+          subtitle="Review your road route separately from directional NGN fare guidance. Final fare is always mutually agreed."
           onBack={() => onStepChange('C03')}
           backLabel="Back to destination"
         />
 
         <SurfaceCard kicker="Your Journey" title="Route summary">
-          <dl className="space-y-3 text-sm">
-            <div className="flex flex-col gap-1 border-b border-hairline pb-3 sm:flex-row sm:justify-between">
-              <dt className="text-xs font-semibold tracking-wider text-ink-muted uppercase">
-                Pickup
-              </dt>
-              <dd className="font-medium text-ink">
-                {pickupDisplay || 'Not set yet'}
-                {pickupZoneLabel ? ` (${pickupZoneLabel})` : ''}
-              </dd>
-            </div>
-            <div className="flex flex-col gap-1 sm:flex-row sm:justify-between">
-              <dt className="text-xs font-semibold tracking-wider text-ink-muted uppercase">
-                Destination
-              </dt>
-              <dd className="font-medium text-ink">
-                {destinationSummary
-                  ? destinationAreaTag && !destinationSummary.includes(destinationAreaTag)
-                    ? `${destinationSummary} (${destinationAreaTag})`
-                    : destinationSummary
-                  : 'Destination not set yet'}
-              </dd>
-            </div>
-          </dl>
+          <div className="space-y-4">
+            {draft.pickupCoords && draft.destinationCoords && (
+              <PilotMapShell
+                heightClass="h-48 sm:h-56"
+                activeZones={activeZones}
+                fitActiveZones={false}
+                routeOverlays={c04RouteOverlays}
+                extraMarkers={c04ExtraMarkers}
+                fitRoutes
+                caption={
+                  draft.routePreview?.status === 'ok'
+                    ? 'Suggested road route calculated between your selected pickup and destination coordinates.'
+                    : 'Selected pickup and destination pins.'
+                }
+              />
+            )}
+
+            <dl className="space-y-3 text-sm">
+              <div className="flex flex-col gap-1 border-b border-hairline pb-3 sm:flex-row sm:justify-between">
+                <dt className="text-xs font-semibold tracking-wider text-ink-muted uppercase">
+                  Pickup
+                </dt>
+                <dd className="font-medium text-ink">
+                  {pickupDisplay || 'Not set yet'}
+                  {pickupZoneLabel ? ` (${pickupZoneLabel})` : ''}
+                </dd>
+              </div>
+              <div className="flex flex-col gap-1 border-b border-hairline pb-3 sm:flex-row sm:justify-between">
+                <dt className="text-xs font-semibold tracking-wider text-ink-muted uppercase">
+                  Destination
+                </dt>
+                <dd className="font-medium text-ink">
+                  {destinationSummary
+                    ? destinationAreaTag && !destinationSummary.includes(destinationAreaTag)
+                      ? `${destinationSummary} (${destinationAreaTag})`
+                      : destinationSummary
+                    : 'Destination not set yet'}
+                </dd>
+              </div>
+              <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+                <dt className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wider text-ink-muted uppercase">
+                  <Clock className="h-3.5 w-3.5 text-brand-navy" aria-hidden="true" />
+                  <span>Road distance &amp; duration</span>
+                </dt>
+                <dd className="font-medium text-ink tabular-nums">
+                  {routePreviewLoading ? (
+                    <span className="text-ink-muted">Calculating road route...</span>
+                  ) : draft.routePreview?.status === 'ok' ? (
+                    <span>
+                      {formatRouteDistanceKm(draft.routePreview.distanceKm)} ·{' '}
+                      {formatRouteDurationMin(draft.routePreview.durationMinutes)}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-ink-muted">
+                      {draft.destinationCoords
+                        ? draft.routePreview?.unavailableReason ??
+                          'Road route estimate unavailable'
+                        : 'No destination map pin set'}
+                    </span>
+                  )}
+                </dd>
+              </div>
+            </dl>
+          </div>
         </SurfaceCard>
 
         {guidanceError && (
-          <NoticeBanner tone="danger" title="Outside active pickup coverage">
+          <NoticeBanner
+            tone={guidanceErrorKind === 'network' ? 'warning' : 'danger'}
+            title={
+              guidanceErrorKind === 'coverage'
+                ? 'Outside active pickup coverage'
+                : guidanceErrorKind === 'network'
+                  ? 'Temporary connection issue'
+                  : 'Route validation issue'
+            }
+            action={
+              guidanceErrorKind === 'network' ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setGuidanceRetryCount((c) => c + 1)}
+                >
+                  Retry
+                </Button>
+              ) : undefined
+            }
+          >
             {guidanceError}
           </NoticeBanner>
         )}
@@ -1168,6 +1513,13 @@ export function CustomerDiscoveryFlow({
                   : 'No published guidance band'}
               </span>
             </div>
+            {draft.routePreview?.status === 'ok' && (
+              <p className="mt-1.5 text-xs text-ink-muted tabular-nums">
+                Road route: {formatRouteDistanceKm(draft.routePreview.distanceKm)} ·{' '}
+                {formatRouteDurationMin(draft.routePreview.durationMinutes)} (
+                {formatRouteProfileLabel(draft.routePreview.profile)})
+              </p>
+            )}
           </div>
 
           <FareInput

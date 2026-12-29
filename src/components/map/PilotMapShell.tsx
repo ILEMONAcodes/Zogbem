@@ -25,6 +25,9 @@ export function PilotMapShell({
   pinLabel = 'Pickup point',
   activeZones = [],
   fitActiveZones = true,
+  routeOverlays = [],
+  extraMarkers = [],
+  fitRoutes = true,
   showLocateControl = false,
   onLocateError,
 }: PilotMapShellProps) {
@@ -74,6 +77,9 @@ export function PilotMapShell({
             pinLabel={pinLabel}
             activeZones={activeZones}
             fitActiveZones={fitActiveZones}
+            routeOverlays={routeOverlays}
+            extraMarkers={extraMarkers}
+            fitRoutes={fitRoutes}
           />
         ) : (
           <div

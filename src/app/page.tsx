@@ -1,5 +1,5 @@
 import { getVerifiedCustomerSession } from '@/lib/auth/customer-session';
-import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { createSupabaseCustomerServerClient } from '@/lib/supabase/server';
 import {
   loadCustomerCoverageCatalogWithClient,
   type CustomerActiveServiceZone,
@@ -25,7 +25,7 @@ export default async function CustomerHomePage() {
   let initialRideHistory: CustomerRideHistoryItem[] = [];
 
   if (dbConfigured) {
-    const supabase = await createSupabaseServerClient();
+    const supabase = await createSupabaseCustomerServerClient();
     if (supabase) {
       const catalogResult = await loadCustomerCoverageCatalogWithClient(
         supabase as unknown as CustomerCoverageSupabaseClient

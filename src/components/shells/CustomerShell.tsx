@@ -105,6 +105,7 @@ export function CustomerShell({
     destinationLabel: '',
     destinationNote: '',
     guidance: null,
+    routePreview: null,
     proposedFareNgn: '',
   });
 
@@ -270,8 +271,10 @@ export function CustomerShell({
     refreshCustomerRides,
   ]);
 
-  async function ensureCustomerSession(): Promise<boolean> {
-    if (session.authenticated) return true;
+  async function ensureCustomerSession(): Promise<
+    { ok: true } | { ok: false; error: string }
+  > {
+    if (session.authenticated) return { ok: true };
     try {
       const payload: { displayName?: string; contactPhone?: string } = {};
       if (displayName.trim()) payload.displayName = displayName.trim();
@@ -285,9 +288,14 @@ export function CustomerShell({
         },
         body: JSON.stringify(payload),
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        return false;
+        return {
+          ok: false,
+          error:
+            (typeof data?.error === 'string' && data.error.trim()) ||
+            'Could not start an anonymous customer session. Please try again in Profile.',
+        };
       }
 
       const nextSession: CustomerInitialSession = {
@@ -301,9 +309,12 @@ export function CustomerShell({
         phoneVerified: Boolean(data.session?.phoneVerified),
       };
       setSession(nextSession);
-      return true;
+      return { ok: true };
     } catch {
-      return false;
+      return {
+        ok: false,
+        error: 'Network error while starting your guest customer session.',
+      };
     }
   }
 
@@ -425,12 +436,11 @@ export function CustomerShell({
     setRideActionError(null);
     setRideActionSuccess(null);
     try {
-      const hasSession = await ensureCustomerSession();
-      if (!hasSession) {
+      const sessionResult = await ensureCustomerSession();
+      if (!sessionResult.ok) {
         return {
           ok: false,
-          error:
-            'Could not start an anonymous customer session. Please try again in Profile.',
+          error: sessionResult.error,
         };
       }
 
@@ -591,6 +601,7 @@ export function CustomerShell({
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'ZOGBEM',
+          'X-Zogbem-Portal': 'customer',
         },
         body: JSON.stringify({ rating, comment: comment || undefined }),
       });
@@ -627,6 +638,7 @@ export function CustomerShell({
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'ZOGBEM',
+          'X-Zogbem-Portal': 'customer',
         },
         body: JSON.stringify({ category, description }),
       });
@@ -744,6 +756,7 @@ export function CustomerShell({
                   destinationLabel: '',
                   destinationNote: '',
                   guidance: null,
+                  routePreview: null,
                   proposedFareNgn: '',
                 });
                 void refreshCustomerCatalog({ force: true });

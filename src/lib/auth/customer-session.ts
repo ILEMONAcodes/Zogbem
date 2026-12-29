@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { createSupabaseCustomerServerClient } from '@/lib/supabase/server';
 import type { AccountStatus, AppRole } from '@/types/database';
 
 // Strict schema: rejects any client-forged customer_id, user_id, role, or phone_verified keys
@@ -426,7 +426,7 @@ export async function ensureAnonymousCustomerSessionWithClient(
  * Server wrapper resolving the current customer session via Next.js SSR Supabase client.
  */
 export async function getVerifiedCustomerSession(): Promise<CustomerSessionResult> {
-  const supabase = await createSupabaseServerClient();
+  const supabase = await createSupabaseCustomerServerClient();
   if (!supabase) {
     return { dbConfigured: false, session: null };
   }
@@ -436,12 +436,12 @@ export async function getVerifiedCustomerSession(): Promise<CustomerSessionResul
 }
 
 /**
- * Server wrapper creating or reusing an anonymous customer session via Next.js SSR Supabase client.
+ * Server wrapper creating or reusing an anonymous customer session via isolated customer cookies.
  */
 export async function startOrReuseAnonymousCustomerSession(
   params: EnsureCustomerSessionParams = {}
 ): Promise<CustomerSessionResult> {
-  const supabase = await createSupabaseServerClient();
+  const supabase = await createSupabaseCustomerServerClient();
   if (!supabase) {
     return {
       dbConfigured: false,
@@ -459,10 +459,10 @@ export async function startOrReuseAnonymousCustomerSession(
 }
 
 /**
- * Signs out the current customer Supabase Auth session cleanly via SSR client.
+ * Signs out the current customer Supabase Auth session cleanly without touching Admin or Rider sessions.
  */
 export async function signOutCustomerSession(): Promise<boolean> {
-  const supabase: SupabaseClient | null = await createSupabaseServerClient();
+  const supabase: SupabaseClient | null = await createSupabaseCustomerServerClient();
   if (!supabase) {
     return false;
   }

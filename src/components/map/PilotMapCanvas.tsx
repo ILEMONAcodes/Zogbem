@@ -12,6 +12,23 @@ import {
   type CustomerActiveServiceZone,
 } from '@/lib/marketplace/customer-coverage';
 
+export interface MapRouteOverlay {
+  id: string;
+  /** Ordered [latitude, longitude] coordinate pairs along the road route */
+  coordinates: Array<[number, number]>;
+  color: string;
+  weight?: number;
+  opacity?: number;
+  dashArray?: string;
+}
+
+export interface MapMarkerOverlay {
+  id: string;
+  position: [number, number];
+  label: string;
+  tone: 'navy' | 'amber' | 'emerald';
+}
+
 export interface PilotMapCanvasProps {
   heightClass?: string;
   interactivePickup?: boolean;
@@ -20,19 +37,51 @@ export interface PilotMapCanvasProps {
   pinLabel?: string;
   activeZones?: CustomerActiveServiceZone[];
   fitActiveZones?: boolean;
+  routeOverlays?: MapRouteOverlay[];
+  extraMarkers?: MapMarkerOverlay[];
+  fitRoutes?: boolean;
 }
 
-function createPickupPinIcon(label: string): L.DivIcon {
+const MARKER_TONE_STYLES: Record<
+  MapMarkerOverlay['tone'],
+  { badgeBg: string; badgeText: string; dotBg: string; dotBorder: string }
+> = {
+  navy: {
+    badgeBg: '#0F2A43',
+    badgeText: '#FFFFFF',
+    dotBg: '#F5A524',
+    dotBorder: '#0F2A43',
+  },
+  amber: {
+    badgeBg: '#F5A524',
+    badgeText: '#0F2A43',
+    dotBg: '#0F2A43',
+    dotBorder: '#F5A524',
+  },
+  emerald: {
+    badgeBg: '#059669',
+    badgeText: '#FFFFFF',
+    dotBg: '#10B981',
+    dotBorder: '#064E3B',
+  },
+};
+
+function createPinIcon(
+  label: string,
+  tone: MapMarkerOverlay['tone'] = 'navy',
+  interactive = true
+): L.DivIcon {
   const safeLabel = escapeMapHtml(label);
+  const style = MARKER_TONE_STYLES[tone];
   return L.divIcon({
     className: 'zogbem-pickup-pin-wrapper',
     html: `
-      <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-100%);pointer-events:auto;">
-        <div style="background:#0F2A43;color:#FFFFFF;font-size:11px;font-weight:600;padding:4px 10px;border-radius:8px;white-space:nowrap;box-shadow:0 4px 12px rgba(15,42,67,0.28);margin-bottom:6px;border:1px solid rgba(255,255,255,0.14);">
+      <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-100%);pointer-events:${interactive ? 'auto' : 'none'};">
+        <div style="background:${style.badgeBg};color:${style.badgeText};font-size:11px;font-weight:600;padding:4px 10px;border-radius:8px;white-space:nowrap;box-shadow:0 4px 12px rgba(15,42,67,0.28);margin-bottom:6px;border:1px solid rgba(255,255,255,0.18);">
           ${safeLabel}
         </div>
-        <div style="width:20px;height:20px;border-radius:9999px;background:#F5A524;border:3px solid #0F2A43;box-shadow:0 2px 8px rgba(15,42,67,0.35);"></div>
-        <div style="width:2px;height:10px;background:#0F2A43;"></div>
+        <div style="width:18px;height:18px;border-radius:9999px;background:${style.dotBg};border:3px solid ${style.dotBorder};box-shadow:0 2px 8px rgba(15,42,67,0.35);"></div>
+        <div style="width:2px;height:9px;background:${style.dotBorder};"></div>
       </div>
     `,
     iconSize: [0, 0],
@@ -56,6 +105,24 @@ function createZoneLabelIcon(zoneName: string, accentStroke: string): L.DivIcon 
   });
 }
 
+function computeRoutesSignature(
+  routes: MapRouteOverlay[],
+  markers: MapMarkerOverlay[],
+  pinPosition: [number, number] | null
+): string {
+  const routeParts = routes.map(
+    (r) =>
+      `${r.id}:${r.coordinates.length}:${r.coordinates[0]?.[0] ?? ''},${r.coordinates[0]?.[1] ?? ''}:${r.coordinates[r.coordinates.length - 1]?.[0] ?? ''},${r.coordinates[r.coordinates.length - 1]?.[1] ?? ''}`
+  );
+  const markerParts = markers.map(
+    (m) => `${m.id}:${m.position[0].toFixed(5)},${m.position[1].toFixed(5)}`
+  );
+  const pinPart = pinPosition
+    ? `${pinPosition[0].toFixed(5)},${pinPosition[1].toFixed(5)}`
+    : '';
+  return `${routeParts.join('|')}#${markerParts.join('|')}#${pinPart}`;
+}
+
 export function PilotMapCanvas({
   heightClass = 'h-72 sm:h-80',
   interactivePickup = false,
@@ -64,16 +131,29 @@ export function PilotMapCanvas({
   pinLabel = 'Pickup point',
   activeZones = [],
   fitActiveZones = true,
+  routeOverlays = [],
+  extraMarkers = [],
+  fitRoutes = true,
 }: PilotMapCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const zoneLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const routeLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
   const lastFittedSignatureRef = useRef<string | null>(null);
+  const lastFittedRouteSignatureRef = useRef<string | null>(null);
   const onPinChangeRef = useRef(onPinChange);
   onPinChangeRef.current = onPinChange;
 
   const zonesSignature = computeActiveZonesSignature(activeZones);
+  const routesSignature = computeRoutesSignature(
+    routeOverlays,
+    extraMarkers,
+    pinPosition
+  );
+  const hasRoutesOrExtraMarkers =
+    routeOverlays.some((r) => r.coordinates.length >= 2) ||
+    extraMarkers.length > 0;
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) {
@@ -81,7 +161,9 @@ export function PilotMapCanvas({
     }
 
     const initialCenter =
-      pinPosition ?? BRAND_CONFIG.pilotArea.defaultMapViewport.center;
+      pinPosition ??
+      extraMarkers[0]?.position ??
+      BRAND_CONFIG.pilotArea.defaultMapViewport.center;
 
     const map = L.map(containerRef.current, {
       center: initialCenter,
@@ -96,10 +178,13 @@ export function PilotMapCanvas({
     }).addTo(map);
 
     const zoneLayerGroup = L.layerGroup().addTo(map);
+    const routeLayerGroup = L.layerGroup().addTo(map);
 
     mapRef.current = map;
     zoneLayerGroupRef.current = zoneLayerGroup;
+    routeLayerGroupRef.current = routeLayerGroup;
     lastFittedSignatureRef.current = null;
+    lastFittedRouteSignatureRef.current = null;
 
     const resizeObserver =
       typeof ResizeObserver !== 'undefined'
@@ -114,8 +199,10 @@ export function PilotMapCanvas({
       map.remove();
       mapRef.current = null;
       zoneLayerGroupRef.current = null;
+      routeLayerGroupRef.current = null;
       markerRef.current = null;
       lastFittedSignatureRef.current = null;
+      lastFittedRouteSignatureRef.current = null;
     };
   }, []);
 
@@ -165,7 +252,7 @@ export function PilotMapCanvas({
       }
     });
 
-    if (fitActiveZones && !pinPosition) {
+    if (fitActiveZones && !pinPosition && !hasRoutesOrExtraMarkers) {
       if (activeZones.length > 0 && lastFittedSignatureRef.current !== zonesSignature) {
         const bounds = computeActiveZonesBounds(activeZones);
         if (bounds) {
@@ -185,7 +272,83 @@ export function PilotMapCanvas({
         lastFittedSignatureRef.current = '';
       }
     }
-  }, [activeZones, zonesSignature, fitActiveZones, pinPosition]);
+  }, [activeZones, zonesSignature, fitActiveZones, pinPosition, hasRoutesOrExtraMarkers]);
+
+  // Render road route polylines and secondary markers (pickup / destination / rider dispatch)
+  useEffect(() => {
+    const map = mapRef.current;
+    const routeLayerGroup = routeLayerGroupRef.current;
+    if (!map || !routeLayerGroup) return;
+
+    routeLayerGroup.clearLayers();
+
+    const fitPoints: Array<[number, number]> = [];
+
+    for (const overlay of routeOverlays) {
+      if (!overlay.coordinates || overlay.coordinates.length < 2) continue;
+      // Subtle white casing underneath for legibility on OSM road tiles
+      L.polyline(overlay.coordinates, {
+        color: '#FFFFFF',
+        weight: (overlay.weight ?? 5) + 3,
+        opacity: 0.75,
+        lineCap: 'round',
+        lineJoin: 'round',
+        interactive: false,
+      }).addTo(routeLayerGroup);
+
+      L.polyline(overlay.coordinates, {
+        color: overlay.color,
+        weight: overlay.weight ?? 5,
+        opacity: overlay.opacity ?? 0.92,
+        dashArray: overlay.dashArray,
+        lineCap: 'round',
+        lineJoin: 'round',
+        interactive: false,
+      }).addTo(routeLayerGroup);
+
+      for (const pt of overlay.coordinates) {
+        fitPoints.push(pt);
+      }
+    }
+
+    for (const extra of extraMarkers) {
+      L.marker(extra.position, {
+        interactive: false,
+        keyboard: false,
+        zIndexOffset: extra.tone === 'emerald' ? 250 : 150,
+        icon: createPinIcon(extra.label, extra.tone, false),
+      }).addTo(routeLayerGroup);
+      fitPoints.push(extra.position);
+    }
+
+    if (pinPosition) {
+      fitPoints.push(pinPosition);
+    }
+
+    if (
+      fitRoutes &&
+      fitPoints.length >= 2 &&
+      hasRoutesOrExtraMarkers &&
+      lastFittedRouteSignatureRef.current !== routesSignature
+    ) {
+      const bounds = L.latLngBounds(fitPoints);
+      if (bounds.isValid()) {
+        map.fitBounds(bounds, {
+          padding: [36, 36],
+          maxZoom: 16,
+          animate: false,
+        });
+        lastFittedRouteSignatureRef.current = routesSignature;
+      }
+    }
+  }, [
+    routeOverlays,
+    extraMarkers,
+    pinPosition,
+    fitRoutes,
+    hasRoutesOrExtraMarkers,
+    routesSignature,
+  ]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -218,7 +381,7 @@ export function PilotMapCanvas({
       return;
     }
 
-    const icon = createPickupPinIcon(pinLabel);
+    const icon = createPinIcon(pinLabel, 'navy', true);
 
     if (!markerRef.current) {
       const marker = L.marker(pinPosition, {
@@ -247,8 +410,11 @@ export function PilotMapCanvas({
       }
     }
 
-    map.panTo(pinPosition, { animate: true });
-  }, [pinPosition, interactivePickup, pinLabel]);
+    // Only pan directly to the single pin when we aren't auto-fitting multi-point routes
+    if (!hasRoutesOrExtraMarkers) {
+      map.panTo(pinPosition, { animate: true });
+    }
+  }, [pinPosition, interactivePickup, pinLabel, hasRoutesOrExtraMarkers]);
 
   return (
     <div

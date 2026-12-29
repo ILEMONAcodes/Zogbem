@@ -1,27 +1,42 @@
+import { getCanonicalAppOrigin } from '@/config/env';
+
 /**
  * Verifies request origin for cookie-authenticated state-changing endpoints.
- * If an Origin header is supplied, it MUST match the target host (preventing cross-origin
- * spoofing even when a custom header is present). Same-origin requests or explicit
- * custom-header XHR calls without a mismatched Origin are permitted.
+ * If an Origin header is supplied, it MUST match either the incoming target host
+ * (`x-forwarded-host` first entry or `host`) or the server's validated canonical
+ * public application origin (`NEXT_PUBLIC_APP_URL`), preventing cross-origin
+ * spoofing even when a custom header is present while remaining resilient behind
+ * reverse proxies that forward internal host headers.
  */
 export function verifyMutationOrigin(request: Pick<Request, 'headers'>): boolean {
   const origin = request.headers.get('origin');
-  const host =
-    request.headers.get('x-forwarded-host') ?? request.headers.get('host');
+  const forwardedHost = request.headers
+    .get('x-forwarded-host')
+    ?.split(',')[0]
+    ?.trim();
+  const host = forwardedHost || request.headers.get('host')?.trim() || null;
 
   if (origin) {
-    if (!host) {
-      return false;
-    }
+    let parsedOrigin: URL;
     try {
-      const parsedOrigin = new URL(origin);
-      if (parsedOrigin.host !== host) {
-        return false;
-      }
-      return true;
+      parsedOrigin = new URL(origin);
     } catch {
       return false;
     }
+
+    if (host && parsedOrigin.host.toLowerCase() === host.toLowerCase()) {
+      return true;
+    }
+
+    const canonicalOrigin = getCanonicalAppOrigin();
+    if (
+      canonicalOrigin.ok &&
+      parsedOrigin.origin.toLowerCase() === canonicalOrigin.origin.toLowerCase()
+    ) {
+      return true;
+    }
+
+    return false;
   }
 
   const xRequestedWith = request.headers.get('x-requested-with');

@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { requireCustomerSession } from '@/lib/auth/server-auth';
 import { verifyMutationOrigin } from '@/lib/auth/csrf';
-import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { createSupabaseCustomerServerClient } from '@/lib/supabase/server';
 
 /**
  * POST /api/customer/offers/[offerId]/respond
@@ -43,7 +43,7 @@ export async function POST(
       : null;
 
   const { offerId } = await context.params;
-  const supabase = await createSupabaseServerClient();
+  const supabase = await createSupabaseCustomerServerClient();
   if (!supabase) {
     return NextResponse.json(
       { error: 'Supabase client is unavailable.' },

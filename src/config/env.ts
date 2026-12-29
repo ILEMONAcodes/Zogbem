@@ -6,6 +6,8 @@ const PLACEHOLDER_MARKERS = [
   'MY_',
 ];
 
+export const CUSTOMER_AUTH_COOKIE_NAME = 'sb-zogbem-customer-auth-token';
+
 const LOCAL_DEV_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 const DISALLOWED_BIND_HOSTNAMES = new Set(['0.0.0.0', '[::]', '::']);
 

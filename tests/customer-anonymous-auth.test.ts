@@ -568,3 +568,77 @@ test('Unit: CSRF origin verifier rejects cross-origin mutations even with X-Requ
   });
   assert.equal(verifyMutationOrigin(noOriginNoHeaderReq), false);
 });
+
+test('Unit: CSRF origin verifier handles comma-separated x-forwarded-host and canonical public origin behind reverse proxies', () => {
+  const prevAppUrl = process.env.NEXT_PUBLIC_APP_URL;
+  try {
+    process.env.NEXT_PUBLIC_APP_URL = 'https://preview-app.run.app';
+
+    // Comma-separated proxy header
+    const multiProxyReq = new Request('http://0.0.0.0:3000/api/customer/session', {
+      method: 'POST',
+      headers: {
+        host: '0.0.0.0:3000',
+        'x-forwarded-host': 'preview-app.run.app, internal-lb.local',
+        origin: 'https://preview-app.run.app',
+      },
+    });
+    assert.equal(verifyMutationOrigin(multiProxyReq), true);
+
+    // Internal bind host without x-forwarded-host, matching validated NEXT_PUBLIC_APP_URL
+    const internalHostReq = new Request('http://0.0.0.0:3000/api/customer/session', {
+      method: 'POST',
+      headers: {
+        host: '0.0.0.0:3000',
+        origin: 'https://preview-app.run.app',
+      },
+    });
+    assert.equal(verifyMutationOrigin(internalHostReq), true);
+
+    // Foreign origin is still strictly rejected even when NEXT_PUBLIC_APP_URL is configured
+    const evilReq = new Request('http://0.0.0.0:3000/api/customer/session', {
+      method: 'POST',
+      headers: {
+        host: '0.0.0.0:3000',
+        origin: 'https://attacker.example',
+        'x-requested-with': 'ZOGBEM',
+      },
+    });
+    assert.equal(verifyMutationOrigin(evilReq), false);
+  } finally {
+    if (prevAppUrl === undefined) {
+      delete process.env.NEXT_PUBLIC_APP_URL;
+    } else {
+      process.env.NEXT_PUBLIC_APP_URL = prevAppUrl;
+    }
+  }
+});
+
+test('Unit: Customer session uses isolated cookie namespace independent of Admin/Rider sessions', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const root = process.cwd();
+
+  const serverSource = fs.readFileSync(
+    path.join(root, 'src/lib/supabase/server.ts'),
+    'utf8'
+  );
+  const customerSessionSource = fs.readFileSync(
+    path.join(root, 'src/lib/auth/customer-session.ts'),
+    'utf8'
+  );
+  const serverAuthSource = fs.readFileSync(
+    path.join(root, 'src/lib/auth/server-auth.ts'),
+    'utf8'
+  );
+  const customerShellSource = fs.readFileSync(
+    path.join(root, 'src/components/shells/CustomerShell.tsx'),
+    'utf8'
+  );
+
+  assert.match(serverSource, /createSupabaseCustomerServerClient/);
+  assert.match(serverSource, /CUSTOMER_AUTH_COOKIE_NAME/);
+  assert.match(customerSessionSource, /createSupabaseCustomerServerClient/);
+  assert.match(serverAuthSource, /createSupabaseCustomerServerClient/);
+  assert.match(customerShellSource, /sessionResult\.error/);
+});

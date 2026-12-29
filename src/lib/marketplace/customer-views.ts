@@ -147,10 +147,10 @@ export async function loadCustomerRidesBundle(
     const pickupLabel =
       pickupLm?.name ?? r.pickup_area_label ?? `${pickupZone} pickup`;
     const destinationLabel =
-      dropoffLm?.name ??
-      r.dropoff_label ??
-      r.dropoff_note ??
-      (r.dropoff_zone_id ? zonesById.get(r.dropoff_zone_id) : null) ??
+      (r.dropoff_label && r.dropoff_label.trim()) ||
+      dropoffLm?.name ||
+      (r.dropoff_note && r.dropoff_note.trim()) ||
+      (r.dropoff_zone_id ? zonesById.get(r.dropoff_zone_id) : null) ||
       'Pinned destination';
     const ts = r.completed_at ?? r.cancelled_at ?? r.created_at;
     const formattedDate = new Intl.DateTimeFormat('en-NG', {
@@ -295,10 +295,10 @@ export async function hydrateCustomerActiveRide(
   const pickupLabel =
     pickupLm?.name ?? ride.pickup_area_label ?? `${pickupZoneName} pickup`;
   const destinationLabel =
-    dropoffLm?.name ??
-    ride.dropoff_label ??
-    ride.dropoff_note ??
-    (ride.dropoff_zone_id ? zonesById.get(ride.dropoff_zone_id) : null) ??
+    (ride.dropoff_label && ride.dropoff_label.trim()) ||
+    dropoffLm?.name ||
+    (ride.dropoff_note && ride.dropoff_note.trim()) ||
+    (ride.dropoff_zone_id ? zonesById.get(ride.dropoff_zone_id) : null) ||
     'Pinned destination';
 
   const matchedMeta = ride.matched_rider_id
@@ -342,9 +342,29 @@ export async function hydrateCustomerActiveRide(
     pickupNote: ride.pickup_note,
     exactPickupNote: ride.pickup_note,
     pickupLatitude:
-      ride.pickup_latitude ?? (pickupLm ? Number(pickupLm.latitude) : null),
+      ride.pickup_latitude !== null && ride.pickup_latitude !== undefined
+        ? Number(ride.pickup_latitude)
+        : pickupLm
+          ? Number(pickupLm.latitude)
+          : null,
     pickupLongitude:
-      ride.pickup_longitude ?? (pickupLm ? Number(pickupLm.longitude) : null),
+      ride.pickup_longitude !== null && ride.pickup_longitude !== undefined
+        ? Number(ride.pickup_longitude)
+        : pickupLm
+          ? Number(pickupLm.longitude)
+          : null,
+    dropoffLatitude:
+      ride.dropoff_latitude !== null && ride.dropoff_latitude !== undefined
+        ? Number(ride.dropoff_latitude)
+        : dropoffLm
+          ? Number(dropoffLm.latitude)
+          : null,
+    dropoffLongitude:
+      ride.dropoff_longitude !== null && ride.dropoff_longitude !== undefined
+        ? Number(ride.dropoff_longitude)
+        : dropoffLm
+          ? Number(dropoffLm.longitude)
+          : null,
     destinationLabel,
     destinationZoneName: dropoffZoneName,
     proposedFareNgn: ride.proposed_fare_ngn,

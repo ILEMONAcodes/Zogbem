@@ -1,6 +1,10 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
-import { getPublicSupabaseEnv } from '@/config/env';
+import {
+  CUSTOMER_AUTH_COOKIE_NAME,
+  getCanonicalAppOrigin,
+  getPublicSupabaseEnv,
+} from '@/config/env';
 
 export async function middleware(request: NextRequest) {
   let response = NextResponse.next({
@@ -18,14 +22,28 @@ export async function middleware(request: NextRequest) {
   }
 
   const pathname = request.nextUrl.pathname;
-  if (pathname === '/api/auth/login' || pathname === '/api/auth/logout') {
+  if (
+    pathname === '/api/auth/login' ||
+    pathname === '/api/auth/logout' ||
+    pathname === '/api/customer/session'
+  ) {
     return response;
   }
 
-  const hasSupabaseCookie = request.cookies
-    .getAll()
-    .some((cookie) => cookie.name.startsWith('sb-'));
-  if (!hasSupabaseCookie) {
+  const allCookies = request.cookies.getAll();
+  const hasCustomerCookie = allCookies.some(
+    (cookie) =>
+      cookie.name === CUSTOMER_AUTH_COOKIE_NAME ||
+      cookie.name.startsWith(`${CUSTOMER_AUTH_COOKIE_NAME}.`)
+  );
+  const hasDefaultSupabaseCookie = allCookies.some(
+    (cookie) =>
+      cookie.name.startsWith('sb-') &&
+      cookie.name !== CUSTOMER_AUTH_COOKIE_NAME &&
+      !cookie.name.startsWith(`${CUSTOMER_AUTH_COOKIE_NAME}.`)
+  );
+
+  if (!hasCustomerCookie && !hasDefaultSupabaseCookie) {
     return response;
   }
 
@@ -33,51 +51,64 @@ export async function middleware(request: NextRequest) {
     .get('x-forwarded-proto')
     ?.split(',')[0]
     ?.trim();
+  const canonicalOrigin = getCanonicalAppOrigin();
   const isHttps =
-    forwardedProto === 'https' || request.nextUrl.protocol === 'https:';
+    forwardedProto === 'https' ||
+    request.nextUrl.protocol === 'https:' ||
+    (canonicalOrigin.ok && canonicalOrigin.origin.startsWith('https://'));
 
-  const supabase = createServerClient(env.url, env.anonKey, {
-    cookies: {
-      getAll() {
-        return request.cookies.getAll();
-      },
-      setAll(cookiesToSet) {
-        cookiesToSet.forEach(({ name, value }) => {
-          request.cookies.set(name, value);
-        });
-        response = NextResponse.next({
-          request,
-        });
-        response.headers.set('X-Content-Type-Options', 'nosniff');
-        response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
-        const totalCookieBytes = cookiesToSet.reduce(
-          (sum, c) => sum + c.name.length + c.value.length + 64,
-          0
-        );
-        if (totalCookieBytes <= 3072) {
-          cookiesToSet.forEach(({ name, value, options }) => {
-            response.cookies.set(
-              name,
-              value,
-              isHttps
-                ? {
-                    ...options,
-                    sameSite: 'none',
-                    secure: true,
-                  }
-                : options
-            );
+  const refreshCookieScope = async (cookieName?: string) => {
+    const supabase = createServerClient(env.url, env.anonKey, {
+      cookieOptions: cookieName ? { name: cookieName } : undefined,
+      cookies: {
+        getAll() {
+          return request.cookies.getAll();
+        },
+        setAll(cookiesToSet) {
+          cookiesToSet.forEach(({ name, value }) => {
+            request.cookies.set(name, value);
           });
-        }
+          response = NextResponse.next({
+            request,
+          });
+          response.headers.set('X-Content-Type-Options', 'nosniff');
+          response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+          const totalCookieBytes = cookiesToSet.reduce(
+            (sum, c) => sum + c.name.length + c.value.length + 64,
+            0
+          );
+          if (totalCookieBytes <= 3072) {
+            cookiesToSet.forEach(({ name, value, options }) => {
+              response.cookies.set(
+                name,
+                value,
+                isHttps
+                  ? {
+                      ...options,
+                      sameSite: 'none',
+                      secure: true,
+                    }
+                  : options
+              );
+            });
+          }
+        },
       },
-    },
-  });
+    });
 
-  // Trigger session refresh when a Supabase auth cookie exists
-  try {
-    await supabase.auth.getUser();
-  } catch {
-    // Allow request to proceed; route-level auth guards enforce session validity authoritatively.
+    try {
+      await supabase.auth.getUser();
+    } catch {
+      // Allow request to proceed; route-level auth guards enforce session validity authoritatively.
+    }
+  };
+
+  if (pathname.startsWith('/api/customer/') || pathname === '/') {
+    if (hasCustomerCookie) {
+      await refreshCookieScope(CUSTOMER_AUTH_COOKIE_NAME);
+    }
+  } else if (hasDefaultSupabaseCookie) {
+    await refreshCookieScope();
   }
 
   return response;

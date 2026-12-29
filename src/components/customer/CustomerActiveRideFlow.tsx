@@ -12,7 +12,7 @@ import {
   Star,
   XCircle,
 } from 'lucide-react';
-import { PilotMapShell } from '@/components/map/PilotMapShell';
+import { JourneyRoutesPanel } from '@/components/map/JourneyRoutesPanel';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { NoticeBanner } from '@/components/ui/NoticeBanner';
@@ -109,6 +109,20 @@ export function CustomerActiveRideFlow({
   const proposedFare = ride.customerProposedFareNgn ?? ride.proposedFareNgn ?? 0;
   const matchedPhone = ride.matchedRider?.contactPhone ?? ride.matchedRider?.phone ?? null;
   const feedbackDone = Boolean(ride.feedbackSubmitted ?? ride.hasSubmittedFeedback);
+  const ridePickupCoords: [number, number] | null =
+    ride.pickupLatitude !== null &&
+    ride.pickupLatitude !== undefined &&
+    ride.pickupLongitude !== null &&
+    ride.pickupLongitude !== undefined
+      ? [ride.pickupLatitude, ride.pickupLongitude]
+      : null;
+  const rideDropoffCoords: [number, number] | null =
+    ride.dropoffLatitude !== null &&
+    ride.dropoffLatitude !== undefined &&
+    ride.dropoffLongitude !== null &&
+    ride.dropoffLongitude !== undefined
+      ? [ride.dropoffLatitude, ride.dropoffLongitude]
+      : null;
 
   const pendingOffers =
     ride.pendingCounteroffers && ride.pendingCounteroffers.length > 0
@@ -446,6 +460,16 @@ export function CustomerActiveRideFlow({
           </NoticeBanner>
         )}
 
+        <JourneyRoutesPanel
+          rideId={ride.id}
+          portal="customer"
+          pickupCoords={ridePickupCoords}
+          dropoffCoords={rideDropoffCoords}
+          pickupLabel={exactPickupDisplay}
+          destinationLabel={ride.destinationLabel}
+          activeZones={activeZones}
+        />
+
         <SurfaceCard>
           <div className="space-y-5">
             <div className="grid grid-cols-3 items-center rounded-xl border border-status-success-border bg-status-success-soft px-4 py-3 text-center text-xs font-semibold text-status-success">
@@ -571,23 +595,15 @@ export function CustomerActiveRideFlow({
           </NoticeBanner>
         )}
 
-        <SurfaceCard padded={false} className="overflow-hidden p-3">
-          <PilotMapShell
-            heightClass="h-56 sm:h-64"
-            activeZones={activeZones}
-            fitActiveZones={false}
-            pinPosition={
-              ride.pickupLatitude !== null &&
-              ride.pickupLatitude !== undefined &&
-              ride.pickupLongitude !== null &&
-              ride.pickupLongitude !== undefined
-                ? [ride.pickupLatitude, ride.pickupLongitude]
-                : null
-            }
-            pinLabel="Confirmed pickup"
-            caption="Confirmed pickup point inside active coverage. Your matched rider now has access to your pickup coordinates and note."
-          />
-        </SurfaceCard>
+        <JourneyRoutesPanel
+          rideId={ride.id}
+          portal="customer"
+          pickupCoords={ridePickupCoords}
+          dropoffCoords={rideDropoffCoords}
+          pickupLabel={exactPickupDisplay}
+          destinationLabel={ride.destinationLabel}
+          activeZones={activeZones}
+        />
 
         <SurfaceCard>
           <div className="space-y-4">
@@ -665,6 +681,16 @@ export function CustomerActiveRideFlow({
             {actionError}
           </NoticeBanner>
         )}
+
+        <JourneyRoutesPanel
+          rideId={ride.id}
+          portal="customer"
+          pickupCoords={ridePickupCoords}
+          dropoffCoords={rideDropoffCoords}
+          pickupLabel={exactPickupDisplay}
+          destinationLabel={ride.destinationLabel}
+          activeZones={activeZones}
+        />
 
         <SurfaceCard>
           <div className="space-y-4">
@@ -747,6 +773,17 @@ export function CustomerActiveRideFlow({
             {actionError}
           </NoticeBanner>
         )}
+
+        <JourneyRoutesPanel
+          rideId={ride.id}
+          portal="customer"
+          pickupCoords={ridePickupCoords}
+          dropoffCoords={rideDropoffCoords}
+          pickupLabel={exactPickupDisplay}
+          destinationLabel={ride.destinationLabel}
+          activeZones={activeZones}
+          rideInProgress
+        />
 
         <SurfaceCard>
           <div className="space-y-5">

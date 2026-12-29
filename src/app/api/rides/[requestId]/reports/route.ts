@@ -1,7 +1,13 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { getServerAuthContext } from '@/lib/auth/server-auth';
+import {
+  getServerAuthContext,
+  requireCustomerSession,
+} from '@/lib/auth/server-auth';
 import { verifyMutationOrigin } from '@/lib/auth/csrf';
-import { createSupabaseServerClient } from '@/lib/supabase/server';
+import {
+  createSupabaseCustomerServerClient,
+  createSupabaseServerClient,
+} from '@/lib/supabase/server';
 import { validateProblemReportPayload } from '@/lib/marketplace/trip-rules';
 
 /**
@@ -17,20 +23,6 @@ export async function POST(
     return NextResponse.json(
       { error: 'Invalid request origin.' },
       { status: 403 }
-    );
-  }
-
-  const auth = await getServerAuthContext();
-  if (!auth.dbConfigured) {
-    return NextResponse.json(
-      { error: 'Service is not configured.' },
-      { status: 503 }
-    );
-  }
-  if (!auth.isAuthenticated || !auth.profile) {
-    return NextResponse.json(
-      { error: 'Authentication is required to report a trip problem.' },
-      { status: 401 }
     );
   }
 
@@ -61,6 +53,105 @@ export async function POST(
   }
 
   const { requestId } = await context.params;
+  const portalHint = request.headers.get('x-zogbem-portal')?.toLowerCase();
+
+  const customerAuth = await requireCustomerSession();
+  if (portalHint === 'customer' && customerAuth.ok) {
+    const customerSupabase = await createSupabaseCustomerServerClient();
+    if (!customerSupabase) {
+      return NextResponse.json(
+        { error: 'Supabase client is unavailable.' },
+        { status: 503 }
+      );
+    }
+
+    const { data, error } = await customerSupabase
+      .from('trip_problem_reports')
+      .insert({
+        ride_request_id: requestId,
+        reporter_role: 'customer',
+        reporter_customer_id: customerAuth.customer.customerId,
+        reporter_user_id: null,
+        category: validation.category,
+        description: validation.description,
+      })
+      .select('id, category, status, created_at')
+      .single();
+
+    if (error) {
+      return NextResponse.json(
+        { error: error.message },
+        { status: error.code === '42501' ? 403 : 400 }
+      );
+    }
+
+    return NextResponse.json(
+      {
+        report: data,
+        message:
+          'Your report has been logged privately for ZOGBEM administrator review.',
+      },
+      { status: 201 }
+    );
+  }
+
+  const auth = await getServerAuthContext();
+  if (!auth.dbConfigured) {
+    return NextResponse.json(
+      { error: 'Service is not configured.' },
+      { status: 503 }
+    );
+  }
+
+  if (
+    (!auth.isAuthenticated || !auth.profile || auth.profile.role !== 'rider') &&
+    customerAuth.ok
+  ) {
+    const customerSupabase = await createSupabaseCustomerServerClient();
+    if (!customerSupabase) {
+      return NextResponse.json(
+        { error: 'Supabase client is unavailable.' },
+        { status: 503 }
+      );
+    }
+
+    const { data, error } = await customerSupabase
+      .from('trip_problem_reports')
+      .insert({
+        ride_request_id: requestId,
+        reporter_role: 'customer',
+        reporter_customer_id: customerAuth.customer.customerId,
+        reporter_user_id: null,
+        category: validation.category,
+        description: validation.description,
+      })
+      .select('id, category, status, created_at')
+      .single();
+
+    if (error) {
+      return NextResponse.json(
+        { error: error.message },
+        { status: error.code === '42501' ? 403 : 400 }
+      );
+    }
+
+    return NextResponse.json(
+      {
+        report: data,
+        message:
+          'Your report has been logged privately for ZOGBEM administrator review.',
+      },
+      { status: 201 }
+    );
+  }
+
+  if (!auth.isAuthenticated || !auth.profile) {
+    return NextResponse.json(
+      { error: 'Authentication is required to report a trip problem.' },
+      { status: 401 }
+    );
+  }
+
   const supabase = await createSupabaseServerClient();
   if (!supabase) {
     return NextResponse.json(

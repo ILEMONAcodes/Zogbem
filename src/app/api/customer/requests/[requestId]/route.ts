@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { requireCustomerSession } from '@/lib/auth/server-auth';
-import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { createSupabaseCustomerServerClient } from '@/lib/supabase/server';
 import { hydrateCustomerActiveRide } from '@/lib/marketplace/customer-views';
 import { dispatchMatchingBatchForRequest } from '@/lib/marketplace/dispatcher';
 import type { LandmarkRecord, RideRequestRecord, ZoneRecord } from '@/types/database';
@@ -19,7 +19,7 @@ export async function GET(
   }
 
   const { requestId } = await context.params;
-  const supabase = await createSupabaseServerClient();
+  const supabase = await createSupabaseCustomerServerClient();
   if (!supabase) {
     return NextResponse.json(
       { error: 'Supabase client is unavailable.' },

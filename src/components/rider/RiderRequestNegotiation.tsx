@@ -9,6 +9,7 @@ import {
   Phone,
   XCircle,
 } from 'lucide-react';
+import { JourneyRoutesPanel } from '@/components/map/JourneyRoutesPanel';
 import { PilotMapShell } from '@/components/map/PilotMapShell';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -108,7 +109,23 @@ export function RiderRequestNegotiation({
           <div className="space-y-4">
             <PilotMapShell
               heightClass="h-48 sm:h-56"
-              caption="Area context only. No exact pickup coordinates, pickup note, or customer phone are shown before fare agreement."
+              pinPosition={
+                ride.dropoffLatitude !== null &&
+                ride.dropoffLatitude !== undefined &&
+                ride.dropoffLongitude !== null &&
+                ride.dropoffLongitude !== undefined
+                  ? [ride.dropoffLatitude, ride.dropoffLongitude]
+                  : null
+              }
+              pinLabel="Destination"
+              caption={
+                ride.dropoffLatitude !== null &&
+                ride.dropoffLatitude !== undefined &&
+                ride.dropoffLongitude !== null &&
+                ride.dropoffLongitude !== undefined
+                  ? 'Destination pin shown for route review. Exact pickup coordinates, pickup note, and customer phone stay hidden until fare agreement.'
+                  : 'Area context only. No exact pickup coordinates, pickup note, or customer phone are shown before fare agreement.'
+              }
             />
 
             <div className="space-y-3">
@@ -135,11 +152,31 @@ export function RiderRequestNegotiation({
                 </span>
                 <div className="min-w-0">
                   <p className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-                    End · Verified Destination
+                    End · Destination
                   </p>
                   <p className="mt-0.5 text-sm font-semibold text-ink">
                     {ride.destinationLabel}
                   </p>
+                  {ride.dropoffZoneName && (
+                    <p className="mt-0.5 text-xs text-ink-muted">
+                      {ride.dropoffZoneName}
+                    </p>
+                  )}
+                  {ride.dropoffNote &&
+                    ride.dropoffNote.trim() !== ride.destinationLabel.trim() && (
+                      <p className="mt-0.5 text-xs text-ink-muted">
+                        Note: {ride.dropoffNote}
+                      </p>
+                    )}
+                  {ride.dropoffLatitude !== null &&
+                    ride.dropoffLatitude !== undefined &&
+                    ride.dropoffLongitude !== null &&
+                    ride.dropoffLongitude !== undefined && (
+                      <p className="mt-1 font-mono text-xs text-ink-muted tabular-nums">
+                        GPS: {ride.dropoffLatitude.toFixed(5)},{' '}
+                        {ride.dropoffLongitude.toFixed(5)}
+                      </p>
+                    )}
                 </div>
               </div>
             </div>
@@ -434,6 +471,29 @@ export function RiderRequestNegotiation({
         </NoticeBanner>
       )}
 
+      <JourneyRoutesPanel
+        rideId={ride.id}
+        portal="rider"
+        pickupCoords={
+          ride.pickupLatitude !== null &&
+          ride.pickupLatitude !== undefined &&
+          ride.pickupLongitude !== null &&
+          ride.pickupLongitude !== undefined
+            ? [ride.pickupLatitude, ride.pickupLongitude]
+            : null
+        }
+        dropoffCoords={
+          ride.dropoffLatitude !== null &&
+          ride.dropoffLatitude !== undefined &&
+          ride.dropoffLongitude !== null &&
+          ride.dropoffLongitude !== undefined
+            ? [ride.dropoffLatitude, ride.dropoffLongitude]
+            : null
+        }
+        pickupLabel={ride.exactPickupNote ?? ride.pickupAreaLabel}
+        destinationLabel={ride.destinationLabel}
+      />
+
       <SurfaceCard>
         <div className="space-y-5">
           <div className="grid grid-cols-3 items-center rounded-xl border border-status-success-border bg-status-success-soft px-4 py-3 text-center text-xs font-semibold text-status-success">
@@ -483,6 +543,26 @@ export function RiderRequestNegotiation({
               <p className="mt-1 text-sm font-semibold text-ink">
                 {ride.destinationLabel}
               </p>
+              {ride.dropoffZoneName && (
+                <p className="mt-0.5 text-xs text-ink-muted">
+                  {ride.dropoffZoneName}
+                </p>
+              )}
+              {ride.dropoffNote &&
+                ride.dropoffNote.trim() !== ride.destinationLabel.trim() && (
+                  <p className="mt-0.5 text-xs text-ink-muted">
+                    Note: {ride.dropoffNote}
+                  </p>
+                )}
+              {ride.dropoffLatitude !== null &&
+                ride.dropoffLatitude !== undefined &&
+                ride.dropoffLongitude !== null &&
+                ride.dropoffLongitude !== undefined && (
+                  <p className="mt-1 font-mono text-xs text-ink-muted tabular-nums">
+                    GPS: {ride.dropoffLatitude.toFixed(5)},{' '}
+                    {ride.dropoffLongitude.toFixed(5)}
+                  </p>
+                )}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline p-4">

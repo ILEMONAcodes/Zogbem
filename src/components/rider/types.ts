@@ -24,6 +24,10 @@ export interface RiderActiveRideView {
   pickupLongitude?: number | null;
   approxDistanceKm?: number | null;
   destinationLabel: string;
+  dropoffZoneName?: string | null;
+  dropoffLatitude?: number | null;
+  dropoffLongitude?: number | null;
+  dropoffNote?: string | null;
   customerProposedFareNgn: number;
   guidanceMinFareNgn?: number | null;
   guidanceRecommendedFareNgn?: number | null;

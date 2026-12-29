@@ -1,4 +1,5 @@
 import type { OfferStatus, RideRequestStatus } from '@/types/database';
+import type { RoadRouteSegment } from '@/lib/marketplace/routing-types';
 export type { CustomerActiveServiceZone } from '@/lib/marketplace/customer-coverage';
 
 export type CustomerTab = 'home' | 'rides' | 'help' | 'profile';
@@ -47,6 +48,7 @@ export interface CustomerRideDraft {
   destinationZoneId?: string | null;
   destinationLabel?: string;
   destinationNote?: string;
+  routePreview?: RoadRouteSegment | null;
   guidance: CustomerFareGuidanceBand | null;
   proposedFareNgn: string;
 }
@@ -82,6 +84,8 @@ export interface CustomerActiveRideView {
   exactPickupNote?: string | null;
   pickupLatitude?: number | null;
   pickupLongitude?: number | null;
+  dropoffLatitude?: number | null;
+  dropoffLongitude?: number | null;
   destinationLabel: string;
   destinationZoneName?: string;
   proposedFareNgn?: number;

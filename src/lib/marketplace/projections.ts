@@ -19,9 +19,10 @@ export function isPostAgreementStatus(status: RideRequestStatus): boolean {
  * STRICT PRE-AGREEMENT RIDER PROJECTION.
  *
  * Intentionally omits exact pickup coordinates (latitude/longitude), full
- * pickup instructions/notes, customer display name, and customer phone number.
- * Only area/zone label, approximate straight-line distance, destination,
- * proposed fare, guidance, and timing metadata are returned.
+ * pickup instructions/notes, pickup landmark, customer display name, and
+ * customer phone number. Only general pickup area/zone label, approximate
+ * straight-line distance, actual destination label/coordinates/note, proposed
+ * fare, guidance, and timing metadata are returned.
  */
 export interface RiderPreAgreementRequestView {
   id: string;
@@ -30,6 +31,9 @@ export interface RiderPreAgreementRequestView {
   pickupZoneName: string;
   dropoffLandmarkName: string;
   dropoffZoneName: string;
+  dropoffLatitude: number | null;
+  dropoffLongitude: number | null;
+  dropoffNote: string | null;
   approxDistanceKm: number | null;
   proposedFareNgn: number;
   guidanceMinFareNgn: number | null;
@@ -143,6 +147,9 @@ export function projectRiderRequestPreAgreement(params: {
     pickupZoneName: source.pickupZoneName,
     dropoffLandmarkName: source.dropoffLandmarkName,
     dropoffZoneName: source.dropoffZoneName,
+    dropoffLatitude: source.dropoffLatitude,
+    dropoffLongitude: source.dropoffLongitude,
+    dropoffNote: source.dropoffNote,
     approxDistanceKm:
       params.approxDistanceKm !== null
         ? roundApproxDistanceKm(params.approxDistanceKm)

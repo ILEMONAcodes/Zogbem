@@ -1,4 +1,7 @@
-import { createSupabaseServerClient } from '@/lib/supabase/server';
+import {
+  createSupabaseCustomerServerClient,
+  createSupabaseServerClient,
+} from '@/lib/supabase/server';
 import type {
   AccountStatus,
   AppRole,
@@ -240,7 +243,7 @@ export async function requireCustomerSession(): Promise<
   | { ok: true; customer: CustomerSessionResult }
   | { ok: false; status: 401 | 403 | 503; message: string }
 > {
-  const supabase = await createSupabaseServerClient();
+  const supabase = await createSupabaseCustomerServerClient();
   if (!supabase) {
     return {
       ok: false,

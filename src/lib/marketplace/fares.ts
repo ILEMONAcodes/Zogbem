@@ -1,3 +1,8 @@
+import {
+  haversineDistanceMeters,
+  isValidCoordinatePair,
+  type GeoPoint,
+} from '@/lib/marketplace/geo';
 import type {
   DirectionalRoutePriceRecord,
   DirectionalZonePriceRecord,
@@ -9,6 +14,76 @@ export interface DirectionalFareGuidance {
   recommendedFareNgn: number | null;
   maxFareNgn: number | null;
   pricingId: string | null;
+  /**
+   * Optional nearest/representative verified landmark IDs used ONLY to look up
+   * indicative route pricing. Actual trip coordinates are NEVER altered.
+   */
+  pricingReferenceOriginLandmarkId?: string | null;
+  pricingReferenceDestinationLandmarkId?: string | null;
+}
+
+export interface PricingReferenceLandmark {
+  id: string;
+  zone_id: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  is_verified: boolean;
+  is_active: boolean;
+}
+
+export const DEFAULT_PRICING_REFERENCE_RADIUS_M = 500;
+
+/**
+ * Finds the nearest active, administrator-verified landmark within
+ * `maxDistanceMeters` to use strictly as an indicative pricing reference.
+ * Does NOT alter or replace the customer's actual pickup/destination coordinates.
+ */
+export function findNearestPricingReferenceLandmark(params: {
+  point: GeoPoint | null | undefined;
+  landmarks: readonly PricingReferenceLandmark[];
+  maxDistanceMeters?: number;
+}): { landmark: PricingReferenceLandmark; distanceMeters: number } | null {
+  const { point, landmarks } = params;
+  const maxDistanceMeters =
+    params.maxDistanceMeters ?? DEFAULT_PRICING_REFERENCE_RADIUS_M;
+
+  if (!point || !isValidCoordinatePair(point.latitude, point.longitude)) {
+    return null;
+  }
+
+  let best: { landmark: PricingReferenceLandmark; distanceMeters: number } | null =
+    null;
+
+  for (const lm of landmarks) {
+    if (
+      !lm.is_verified ||
+      !lm.is_active ||
+      !isValidCoordinatePair(lm.latitude, lm.longitude)
+    ) {
+      continue;
+    }
+
+    const distanceMeters = haversineDistanceMeters(point, {
+      latitude: lm.latitude,
+      longitude: lm.longitude,
+    });
+
+    if (distanceMeters > maxDistanceMeters) {
+      continue;
+    }
+
+    if (
+      !best ||
+      distanceMeters < best.distanceMeters ||
+      (distanceMeters === best.distanceMeters &&
+        lm.id.localeCompare(best.landmark.id) < 0)
+    ) {
+      best = { landmark: lm, distanceMeters };
+    }
+  }
+
+  return best;
 }
 
 /**
@@ -16,7 +91,7 @@ export interface DirectionalFareGuidance {
  *
  * Priority:
  *   1. Active directional route price matching exact (origin_landmark_id -> destination_landmark_id)
- *      when originLandmarkId is provided. Strictly directional: A -> B NEVER falls back to B -> A.
+ *      when originLandmarkId and destinationLandmarkId are provided. Strictly directional: A -> B NEVER falls back to B -> A.
  *   2. Active directional zone price matching exact (origin_zone_id -> destination_zone_id).
  *      Strictly directional: Zone A -> Zone B NEVER falls back to Zone B -> Zone A.
  *   3. No guidance (`source: 'none'`, all fare fields null).
@@ -43,6 +118,9 @@ export function resolveDirectionalFareGuidance(params: {
         recommendedFareNgn: routeMatch.recommended_fare_ngn,
         maxFareNgn: routeMatch.max_fare_ngn,
         pricingId: routeMatch.id,
+        pricingReferenceOriginLandmarkId: routeMatch.origin_landmark_id,
+        pricingReferenceDestinationLandmarkId:
+          routeMatch.destination_landmark_id,
       };
     }
   }
@@ -61,6 +139,8 @@ export function resolveDirectionalFareGuidance(params: {
         recommendedFareNgn: zoneMatch.recommended_fare_ngn,
         maxFareNgn: zoneMatch.max_fare_ngn,
         pricingId: zoneMatch.id,
+        pricingReferenceOriginLandmarkId: null,
+        pricingReferenceDestinationLandmarkId: null,
       };
     }
   }
@@ -71,7 +151,100 @@ export function resolveDirectionalFareGuidance(params: {
     recommendedFareNgn: null,
     maxFareNgn: null,
     pricingId: null,
+    pricingReferenceOriginLandmarkId: null,
+    pricingReferenceDestinationLandmarkId: null,
   };
+}
+
+/**
+ * Landmark-independent indicative fare estimator.
+ *
+ * Separates pricing-reference landmarks from actual journey coordinates:
+ *   1. If explicit optional landmark references are provided, tries exact
+ *      directional route pricing first.
+ *   2. If no route match was found and actual pickup/destination coordinates +
+ *      verified reference landmarks are available, checks the nearest verified
+ *      reference landmark pair within `maxReferenceDistanceMeters` strictly for
+ *      pricing estimation — leaving actual trip coordinates untouched.
+ *   3. Falls back to directional zone pricing (including same-zone pairs) when
+ *      both pickup and destination fall inside active zones.
+ *   4. Returns `source: 'none'` (all nulls) when no published fare guide exists;
+ *      missing fare guidance never blocks ride-request submission.
+ */
+export function estimateIndicativeFareGuidance(params: {
+  pickupPoint?: GeoPoint | null;
+  dropoffPoint?: GeoPoint | null;
+  originLandmarkId?: string | null;
+  destinationLandmarkId?: string | null;
+  originZoneId: string;
+  destinationZoneId?: string | null;
+  landmarks?: readonly PricingReferenceLandmark[];
+  routePrices: readonly DirectionalRoutePriceRecord[];
+  zonePrices: readonly DirectionalZonePriceRecord[];
+  maxReferenceDistanceMeters?: number;
+}): DirectionalFareGuidance {
+  // 1) Explicit optional landmark references -> directional route price
+  if (params.originLandmarkId && params.destinationLandmarkId) {
+    const explicitRoute = resolveDirectionalFareGuidance({
+      originLandmarkId: params.originLandmarkId,
+      destinationLandmarkId: params.destinationLandmarkId,
+      originZoneId: params.originZoneId,
+      destinationZoneId: null,
+      routePrices: params.routePrices,
+      zonePrices: [],
+    });
+    if (explicitRoute.source === 'directional_route') {
+      return explicitRoute;
+    }
+  }
+
+  // 2) Coordinate-driven nearest pricing-reference landmarks (without mutating trip endpoints)
+  if (
+    params.pickupPoint &&
+    params.dropoffPoint &&
+    params.landmarks &&
+    params.landmarks.length > 0
+  ) {
+    const nearestOrigin = params.originLandmarkId
+      ? { id: params.originLandmarkId }
+      : findNearestPricingReferenceLandmark({
+          point: params.pickupPoint,
+          landmarks: params.landmarks,
+          maxDistanceMeters: params.maxReferenceDistanceMeters,
+        })?.landmark ?? null;
+
+    const nearestDest = params.destinationLandmarkId
+      ? { id: params.destinationLandmarkId }
+      : findNearestPricingReferenceLandmark({
+          point: params.dropoffPoint,
+          landmarks: params.landmarks,
+          maxDistanceMeters: params.maxReferenceDistanceMeters,
+        })?.landmark ?? null;
+
+    if (nearestOrigin && nearestDest && nearestOrigin.id !== nearestDest.id) {
+      const inferredRoute = resolveDirectionalFareGuidance({
+        originLandmarkId: nearestOrigin.id,
+        destinationLandmarkId: nearestDest.id,
+        originZoneId: params.originZoneId,
+        destinationZoneId: null,
+        routePrices: params.routePrices,
+        zonePrices: [],
+      });
+      if (inferredRoute.source === 'directional_route') {
+        return inferredRoute;
+      }
+    }
+  }
+
+  // 3) Directional zone fallback (works with zero landmarks, including same-zone)
+  return resolveDirectionalFareGuidance({
+    originLandmarkId: null,
+    destinationLandmarkId: null,
+    originZoneId: params.originZoneId,
+    destinationZoneId: params.destinationZoneId,
+    routePrices: [],
+    zonePrices: params.zonePrices,
+  });
 }
 
 export function validateWholeNairaFare(

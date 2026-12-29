@@ -40,6 +40,9 @@ interface IncomingRequestRpcRow {
   dropoff_landmark_name: string | null;
   dropoff_zone_id: string | null;
   dropoff_zone_name: string | null;
+  dropoff_latitude: number | null;
+  dropoff_longitude: number | null;
+  dropoff_label: string | null;
   dropoff_note: string | null;
   proposed_fare_ngn: number;
   guidance_min_fare_ngn: number | null;
@@ -179,10 +182,10 @@ export async function loadRiderMarketplaceBundle(
       ? (zonesById.get(r.dropoff_zone_id) ?? 'Service Area')
       : 'Outside active zone';
     const dropoffDisplayName =
-      dropoffLm?.name ??
-      r.dropoff_label ??
-      r.dropoff_note ??
-      (r.dropoff_zone_id ? zonesById.get(r.dropoff_zone_id) : null) ??
+      (r.dropoff_label && r.dropoff_label.trim()) ||
+      dropoffLm?.name ||
+      (r.dropoff_note && r.dropoff_note.trim()) ||
+      (r.dropoff_zone_id ? zonesById.get(r.dropoff_zone_id) : null) ||
       'Pinned destination';
 
     return {
@@ -193,17 +196,33 @@ export async function loadRiderMarketplaceBundle(
       pickupZoneName,
       pickupLandmarkName: pickupLm?.name ?? null,
       pickupLatitude:
-        r.pickup_latitude ?? (pickupLm ? Number(pickupLm.latitude) : null),
+        r.pickup_latitude !== null && r.pickup_latitude !== undefined
+          ? Number(r.pickup_latitude)
+          : pickupLm
+            ? Number(pickupLm.latitude)
+            : null,
       pickupLongitude:
-        r.pickup_longitude ?? (pickupLm ? Number(pickupLm.longitude) : null),
+        r.pickup_longitude !== null && r.pickup_longitude !== undefined
+          ? Number(r.pickup_longitude)
+          : pickupLm
+            ? Number(pickupLm.longitude)
+            : null,
       pickupAccuracyMeters: r.pickup_accuracy_m,
       pickupNote: r.pickup_note,
       dropoffLandmarkName: dropoffDisplayName,
       dropoffZoneName,
       dropoffLatitude:
-        r.dropoff_latitude ?? (dropoffLm ? Number(dropoffLm.latitude) : null),
+        r.dropoff_latitude !== null && r.dropoff_latitude !== undefined
+          ? Number(r.dropoff_latitude)
+          : dropoffLm
+            ? Number(dropoffLm.latitude)
+            : null,
       dropoffLongitude:
-        r.dropoff_longitude ?? (dropoffLm ? Number(dropoffLm.longitude) : null),
+        r.dropoff_longitude !== null && r.dropoff_longitude !== undefined
+          ? Number(r.dropoff_longitude)
+          : dropoffLm
+            ? Number(dropoffLm.longitude)
+            : null,
       dropoffNote: r.dropoff_note,
       proposedFareNgn: r.proposed_fare_ngn,
       agreedFareNgn: r.agreed_fare_ngn,
@@ -263,13 +282,20 @@ export async function loadRiderMarketplaceBundle(
       pickupAccuracyMeters: null,
       pickupNote: null,
       dropoffLandmarkName:
-        row.dropoff_landmark_name ??
-        row.dropoff_note ??
-        row.dropoff_zone_name ??
+        (row.dropoff_label && row.dropoff_label.trim()) ||
+        (row.dropoff_landmark_name && row.dropoff_landmark_name.trim()) ||
+        (row.dropoff_note && row.dropoff_note.trim()) ||
+        row.dropoff_zone_name ||
         'Pinned destination',
       dropoffZoneName: row.dropoff_zone_name ?? 'Outside active zone',
-      dropoffLatitude: null,
-      dropoffLongitude: null,
+      dropoffLatitude:
+        row.dropoff_latitude !== null && row.dropoff_latitude !== undefined
+          ? Number(row.dropoff_latitude)
+          : null,
+      dropoffLongitude:
+        row.dropoff_longitude !== null && row.dropoff_longitude !== undefined
+          ? Number(row.dropoff_longitude)
+          : null,
       dropoffNote: row.dropoff_note,
       proposedFareNgn: row.proposed_fare_ngn,
       agreedFareNgn: null,
@@ -326,10 +352,10 @@ export async function loadRiderMarketplaceBundle(
         : null;
       const pickupZoneName = zonesById.get(r.pickup_zone_id) ?? 'Service Area';
       const destinationLabel =
-        dropoffLm?.name ??
-        r.dropoff_label ??
-        r.dropoff_note ??
-        (r.dropoff_zone_id ? zonesById.get(r.dropoff_zone_id) : null) ??
+        (r.dropoff_label && r.dropoff_label.trim()) ||
+        dropoffLm?.name ||
+        (r.dropoff_note && r.dropoff_note.trim()) ||
+        (r.dropoff_zone_id ? zonesById.get(r.dropoff_zone_id) : null) ||
         'Pinned destination';
       const ts = r.completed_at ?? r.cancelled_at ?? r.updated_at;
       const occurredAt = new Intl.DateTimeFormat('en-NG', {
