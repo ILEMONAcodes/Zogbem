@@ -82,7 +82,7 @@ export default async function AdminPage() {
       ] = await Promise.all([
         supabase.from('zones').select('id', { count: 'exact', head: true }),
         listAdminZonesWithStore(zonesStore),
-        listGeographyCatalogueWithStore(geographyStore),
+        listGeographyCatalogueWithStore(geographyStore, { limit: 250 }),
         listAdminLandmarksWithClient(supabase),
         listAdminRouteFaresWithClient(supabase),
         listAdminZoneFaresWithClient(supabase),
@@ -152,6 +152,9 @@ export default async function AdminPage() {
           states: geographyRes.states,
           lgas: geographyRes.lgas,
           wards: geographyRes.wards,
+          ...(geographyRes.wardPagination
+            ? { wardPagination: geographyRes.wardPagination }
+            : {}),
         };
       }
 

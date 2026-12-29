@@ -635,6 +635,7 @@ export function AdminZonesSection({
   // Mutation & confirmation dialog state
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadingWards, setLoadingWards] = useState(false);
   const [banner, setBanner] = useState<{
     tone: 'success' | 'warning' | 'danger' | 'info';
     title: string;
@@ -749,12 +750,54 @@ export function AdminZonesSection({
     focusMapOnWard(ward);
   }
 
+  function buildGeographyQueryUrl(filters?: {
+    stateId?: string;
+    lgaId?: string;
+    limit?: number;
+  }): string {
+    const params = new URLSearchParams();
+    if (filters?.stateId) params.set('stateId', filters.stateId);
+    if (filters?.lgaId) params.set('lgaId', filters.lgaId);
+    params.set('limit', String(filters?.limit ?? 500));
+    return `/api/admin/geography?${params.toString()}`;
+  }
+
+  async function loadCatalogueForSelection(filters: {
+    stateId?: string;
+    lgaId?: string;
+  }) {
+    setLoadingWards(true);
+    try {
+      const geoRes = await fetch(
+        buildGeographyQueryUrl({
+          stateId: filters.stateId || undefined,
+          lgaId: filters.lgaId || undefined,
+          limit: 500,
+        }),
+        { method: 'GET', cache: 'no-store' }
+      );
+      const geoData = await geoRes.json().catch(() => null);
+      if (geoRes.ok && geoData && typeof geoData.migrationReady === 'boolean') {
+        setCatalogue(geoData as AdminGeographyCatalogueState);
+      }
+    } finally {
+      setLoadingWards(false);
+    }
+  }
+
   async function reloadAllFromServer() {
     setRefreshing(true);
     try {
       const [zonesRes, geoRes] = await Promise.all([
         fetch('/api/admin/zones', { method: 'GET', cache: 'no-store' }),
-        fetch('/api/admin/geography', { method: 'GET', cache: 'no-store' }),
+        fetch(
+          buildGeographyQueryUrl({
+            stateId: selectedStateId || undefined,
+            lgaId: selectedLgaId || undefined,
+            limit: 500,
+          }),
+          { method: 'GET', cache: 'no-store' }
+        ),
       ]);
       const zonesData = await zonesRes.json().catch(() => null);
       if (zonesRes.ok && Array.isArray(zonesData?.zones)) {
@@ -1249,12 +1292,12 @@ export function AdminZonesSection({
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <KpiMetricCard
           label="Reference Wards"
-          value={catalogue.wards.length}
+          value={catalogue.wardPagination?.totalMatching ?? catalogue.wards.length}
           detail={
             catalogue.states.length > 0
               ? `${catalogue.states.length} state(s) · ${catalogue.lgas.length} LGAs`
               : catalogue.migrationReady
-                ? 'Ready for GRID3 import'
+                ? 'Ready for GRID3 v4.0 import'
                 : 'Awaiting Migration 0012'
           }
           icon={<Globe2 className="h-4 w-4 text-blue-600" aria-hidden="true" />}
@@ -1307,12 +1350,12 @@ export function AdminZonesSection({
       >
         {!catalogue.migrationReady ? (
           <NoticeBanner tone="info" title="Geographical catalogue migration pending">
-            Migration 0012 (`0012_geographic_catalogue_and_zone_ward_links.sql`) is ready in `supabase/migrations/` and has not yet been applied to Supabase. You can continue managing service zones below, or click &ldquo;Import Geography&rdquo; to preview and validate a GRID3 Kwara GeoJSON file.
+            Migration 0012 (`0012_geographic_catalogue_and_zone_ward_links.sql`) is ready in `supabase/migrations/` and has not yet been applied to Supabase. You can continue managing service zones below, or click &ldquo;Import Geography&rdquo; to preview and validate Nigerian state wards from GRID3 v4.0.
           </NoticeBanner>
-        ) : catalogue.wards.length === 0 ? (
+        ) : catalogue.states.length === 0 && catalogue.wards.length === 0 ? (
           <div className="space-y-3">
             <NoticeBanner tone="info" title="No reference wards imported yet">
-              Download GRID3 NGA Operational Wards v4.0 (October 2026) filtered to Kwara State (or any Nigerian state) as GeoJSON, then use &ldquo;Import Geography&rdquo; to validate and import reference states, LGAs, and ward polygons.
+              Click &ldquo;Import Geography&rdquo; to import a Nigerian state (such as Kwara State) directly from the official GRID3 NGA Operational Wards v4.0 service, or upload a GeoJSON file manually as a fallback.
             </NoticeBanner>
             <Button
               type="button"
@@ -1339,9 +1382,20 @@ export function AdminZonesSection({
                   id="geo-filter-state"
                   value={selectedStateId}
                   onChange={(e) => {
-                    setSelectedStateId(e.target.value);
+                    const nextStateId = e.target.value;
+                    setSelectedStateId(nextStateId);
                     setSelectedLgaId('');
                     setSelectedWardId(null);
+                    const hasLoadedForState =
+                      nextStateId !== '' &&
+                      catalogue.wards.some((w) => w.stateId === nextStateId);
+                    if (
+                      catalogue.wardPagination?.hasMore ||
+                      catalogue.states.length > 1 ||
+                      !hasLoadedForState
+                    ) {
+                      void loadCatalogueForSelection({ stateId: nextStateId });
+                    }
                   }}
                   className="mt-1 min-h-[42px] w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-ink"
                 >
@@ -1365,8 +1419,15 @@ export function AdminZonesSection({
                   id="geo-filter-lga"
                   value={selectedLgaId}
                   onChange={(e) => {
-                    setSelectedLgaId(e.target.value);
+                    const nextLgaId = e.target.value;
+                    setSelectedLgaId(nextLgaId);
                     setSelectedWardId(null);
+                    if (catalogue.wardPagination?.hasMore) {
+                      void loadCatalogueForSelection({
+                        stateId: selectedStateId,
+                        lgaId: nextLgaId,
+                      });
+                    }
                   }}
                   className="mt-1 min-h-[42px] w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-ink"
                 >
@@ -1403,11 +1464,21 @@ export function AdminZonesSection({
               </div>
             </div>
 
+            {catalogue.wardPagination?.hasMore && (
+              <NoticeBanner tone="info" title="Showing bounded ward window">
+                Displaying {catalogue.wardPagination.returned} of {catalogue.wardPagination.totalMatching} imported wards. Select a specific state or LGA above to load all wards for that administrative area.
+              </NoticeBanner>
+            )}
+
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
               {/* Ward list */}
               <div className="lg:col-span-5">
                 <div className="max-h-72 overflow-y-auto rounded-xl border border-hairline bg-canvas/40 divide-y divide-hairline">
-                  {filteredWards.length === 0 ? (
+                  {loadingWards ? (
+                    <p className="p-4 text-xs text-ink-muted">
+                      Loading reference wards for selected area...
+                    </p>
+                  ) : filteredWards.length === 0 ? (
                     <p className="p-4 text-xs text-ink-muted">
                       No reference wards match your current filter.
                     </p>

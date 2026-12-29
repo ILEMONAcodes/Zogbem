@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { requireAdminSession } from '@/lib/auth/server-auth';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import {
+  DEFAULT_GEO_WARDS_PAGE_LIMIT,
+  MAX_GEO_WARDS_PAGE_LIMIT,
   createAdminGeographyStore,
   listGeographyCatalogueWithStore,
 } from '@/lib/admin/geography';
@@ -12,8 +14,9 @@ const uuidParamSchema = z.string().uuid();
 /**
  * GET /api/admin/geography
  * Returns the hierarchical reference geography catalogue
- * (Nigeria -> States -> LGAs -> Operational/Electoral Wards)
- * using the authenticated administrator's ordinary session-bound Supabase client.
+ * (Nigeria -> State -> LGA -> Operational/Electoral Wards)
+ * using the authenticated administrator's ordinary session-bound Supabase client,
+ * with bounded state/LGA-scoped ward retrieval for multi-state scalability.
  */
 export async function GET(request: NextRequest) {
   const authResult = await requireAdminSession();
@@ -28,6 +31,8 @@ export async function GET(request: NextRequest) {
   const rawStateId = searchParams.get('stateId');
   const rawLgaId = searchParams.get('lgaId');
   const rawSearch = searchParams.get('search');
+  const rawLimit = searchParams.get('limit');
+  const rawOffset = searchParams.get('offset');
 
   let stateId: string | undefined;
   if (rawStateId) {
@@ -53,6 +58,40 @@ export async function GET(request: NextRequest) {
     lgaId = parsed.data;
   }
 
+  let limit = DEFAULT_GEO_WARDS_PAGE_LIMIT;
+  if (rawLimit !== null && rawLimit.trim() !== '') {
+    const parsedLimit = Number(rawLimit);
+    if (
+      !Number.isInteger(parsedLimit) ||
+      parsedLimit < 1 ||
+      parsedLimit > MAX_GEO_WARDS_PAGE_LIMIT
+    ) {
+      return NextResponse.json(
+        {
+          error: `limit must be an integer between 1 and ${MAX_GEO_WARDS_PAGE_LIMIT}.`,
+          code: 'invalid_limit',
+        },
+        { status: 400 }
+      );
+    }
+    limit = parsedLimit;
+  }
+
+  let offset = 0;
+  if (rawOffset !== null && rawOffset.trim() !== '') {
+    const parsedOffset = Number(rawOffset);
+    if (!Number.isInteger(parsedOffset) || parsedOffset < 0 || parsedOffset > 50_000) {
+      return NextResponse.json(
+        {
+          error: 'offset must be a non-negative integer.',
+          code: 'invalid_offset',
+        },
+        { status: 400 }
+      );
+    }
+    offset = parsedOffset;
+  }
+
   const search =
     rawSearch && rawSearch.trim().length > 0
       ? rawSearch.trim().slice(0, 100)
@@ -71,6 +110,8 @@ export async function GET(request: NextRequest) {
     stateId,
     lgaId,
     search,
+    limit,
+    offset,
   });
 
   if (!result.ok) {
@@ -87,7 +128,9 @@ export async function GET(request: NextRequest) {
       states: result.states,
       lgas: result.lgas,
       wards: result.wards,
+      ...(result.wardPagination ? { wardPagination: result.wardPagination } : {}),
     },
     { status: 200 }
   );
 }
+

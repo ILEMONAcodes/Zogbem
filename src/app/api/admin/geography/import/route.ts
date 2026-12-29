@@ -6,15 +6,59 @@ import {
   MAX_GEO_IMPORT_BYTES,
   createAdminGeographyStore,
   importGeographyCatalogueWithStore,
+  sanitizeGeoImportPreviewForClient,
 } from '@/lib/admin/geography';
+import {
+  Grid3ProviderError,
+  fetchGrid3ProviderCatalog,
+  importGrid3StateWithStore,
+} from '@/lib/admin/grid3-source';
+
+/**
+ * GET /api/admin/geography/import
+ * Returns verified live metadata and available Nigerian states from the fixed
+ * GRID3 NGA Operational Wards v4.0 ArcGIS Feature Service for authenticated admins.
+ */
+export async function GET() {
+  const authResult = await requireAdminSession();
+  if (!authResult.ok) {
+    return NextResponse.json(
+      { error: authResult.message },
+      { status: authResult.status }
+    );
+  }
+
+  try {
+    const catalog = await fetchGrid3ProviderCatalog();
+    return NextResponse.json(catalog, { status: 200 });
+  } catch (err) {
+    if (err instanceof Grid3ProviderError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        { status: err.status }
+      );
+    }
+    return NextResponse.json(
+      {
+        error: 'Unable to reach the official GRID3 ArcGIS Feature Service right now.',
+        code: 'grid3_unavailable',
+      },
+      { status: 502 }
+    );
+  }
+}
 
 /**
  * POST /api/admin/geography/import
- * Supports:
- *  - mode: "preview" -> validates GeoJSON FeatureCollection without writing to DB
- *  - mode: "commit"  -> requires confirmImport: true, idempotently upserts
- *    geo_datasets -> geo_states -> geo_lgas -> geo_wards, logs audit entry,
- *    and NEVER modifies public.zones or auto-activates any service zone.
+ * Supports two verified import paths (both authenticated admin + CSRF + ordinary session-bound Supabase client):
+ *  1. Direct GRID3 v4.0 state import (`source: "grid3_arcgis_v4"`):
+ *     - `mode: "preview"` -> queries fixed GRID3 v4.0 ArcGIS service for the selected state,
+ *       paginates deterministically, validates every feature, performs ZERO DB writes.
+ *     - `mode: "commit"`  -> requires `confirmImport: true`, idempotently upserts
+ *       `geo_datasets` -> `geo_states` -> `geo_lgas` -> `geo_wards`, logs audit entry,
+ *       and NEVER modifies `public.zones` or auto-activates any service zone.
+ *  2. Manual GeoJSON upload (existing fallback, `source: "manual_geojson"` or omitted):
+ *     - Preserves the 10 MB / 2,000-feature manual upload preview and commit workflow.
  */
 export async function POST(request: NextRequest) {
   if (!verifyMutationOrigin(request)) {
@@ -83,18 +127,24 @@ export async function POST(request: NextRequest) {
   }
 
   const store = createAdminGeographyStore(supabase);
-  const result = await importGeographyCatalogueWithStore(
-    store,
-    adminProfileId,
-    body
-  );
+  const isDirectGrid3Import =
+    Boolean(body) &&
+    typeof body === 'object' &&
+    !Array.isArray(body) &&
+    (body as Record<string, unknown>).source === 'grid3_arcgis_v4';
+
+  const result = isDirectGrid3Import
+    ? await importGrid3StateWithStore(store, adminProfileId, body)
+    : await importGeographyCatalogueWithStore(store, adminProfileId, body);
 
   if (!result.ok) {
     return NextResponse.json(
       {
         error: result.error,
         code: result.code,
-        ...(result.preview ? { preview: result.preview } : {}),
+        ...(result.preview
+          ? { preview: sanitizeGeoImportPreviewForClient(result.preview) }
+          : {}),
       },
       { status: result.status }
     );
@@ -103,9 +153,10 @@ export async function POST(request: NextRequest) {
   return NextResponse.json(
     {
       mode: result.mode,
-      preview: result.preview,
+      preview: sanitizeGeoImportPreviewForClient(result.preview),
       ...(result.commitResult ? { commitResult: result.commitResult } : {}),
     },
     { status: 200 }
   );
 }
+

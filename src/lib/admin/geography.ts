@@ -33,12 +33,15 @@ export const GRID3_WARDS_V4_DATASET_DEFAULTS = {
 
 export const MAX_GEO_IMPORT_BYTES = 10 * 1024 * 1024; // 10 MiB
 export const MAX_GEO_IMPORT_FEATURES = 2000;
-export const MAX_REFERENCE_RING_VERTICES = 4000;
+export const MAX_REFERENCE_RING_VERTICES = 25_000;
+export const DEFAULT_GEO_WARDS_PAGE_LIMIT = 250;
+export const MAX_GEO_WARDS_PAGE_LIMIT = 500;
 export const MIN_CIRCLE_RADIUS_METERS = 100;
 export const MAX_CIRCLE_RADIUS_METERS = 25_000;
 export const DEFAULT_CIRCLE_STEPS = 32;
 
 const COORD_EPSILON = 1e-9;
+const CROSS_PRODUCT_EPSILON = 1e-14;
 const MIN_POLYGON_AREA_DEG2 = 1e-10;
 const EARTH_RADIUS_METERS = 6_371_008.8;
 
@@ -111,10 +114,24 @@ export interface GeoImportPreviewSummary {
   totalFeatures: number;
   validFeatureCount: number;
   invalidFeatureCount: number;
+  validGeometryCount?: number;
+  invalidGeometryCount?: number;
   states: ParsedStateImport[];
   lgas: ParsedLgaImport[];
   wards: ParsedWardImport[];
   duplicateWardCodes: string[];
+  duplicateSourceIdentifiers?: string[];
+  ambiguousRelationships?: string[];
+  selectedState?: {
+    stateCode: string;
+    stateName: string;
+    updatedInV4: boolean;
+    releaseNote: string;
+  } | null;
+  datasetVersion?: string;
+  importSource?: 'grid3_arcgis_v4' | 'manual_geojson';
+  pagesFetched?: number;
+  expectedFeatureCount?: number;
   errors: GeoImportValidationError[];
 }
 
@@ -161,16 +178,29 @@ export interface AdminGeoWardSummary {
   importedAt: string;
 }
 
+export interface AdminGeoWardPagination {
+  totalMatching: number;
+  returned: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+}
+
 export interface AdminGeographyCatalogueResponse {
   migrationReady: boolean;
   datasets: AdminGeoDatasetSummary[];
   states: AdminGeoStateSummary[];
   lgas: AdminGeoLgaSummary[];
   wards: AdminGeoWardSummary[];
+  wardPagination?: AdminGeoWardPagination;
 }
 
 export interface GeoImportCommitCounts {
   datasetKey: string;
+  datasetVersion?: string;
+  importSource?: 'grid3_arcgis_v4' | 'manual_geojson';
+  selectedStateCode?: string;
+  selectedStateName?: string;
   statesCreated: number;
   statesUpdated: number;
   lgasCreated: number;
@@ -178,6 +208,7 @@ export interface GeoImportCommitCounts {
   wardsCreated: number;
   wardsUpdated: number;
   totalWardsProcessed: number;
+  failures?: number;
 }
 
 export type GeographyServiceResult<T> =
@@ -238,6 +269,7 @@ export const datasetMetadataSchema = z.object({
 
 export const geographyImportRequestSchema = z
   .object({
+    source: z.literal('manual_geojson').optional(),
     mode: z.enum(['preview', 'commit']),
     confirmImport: z.boolean().optional(),
     dataset: datasetMetadataSchema.optional(),
@@ -309,17 +341,28 @@ function segmentsIntersect(
   q1: [number, number],
   q2: [number, number]
 ): boolean {
+  // Fast bounding-box rejection prevents distant collinear segments from ever colliding
+  if (
+    Math.max(p1[0], p2[0]) + COORD_EPSILON < Math.min(q1[0], q2[0]) ||
+    Math.max(q1[0], q2[0]) + COORD_EPSILON < Math.min(p1[0], p2[0]) ||
+    Math.max(p1[1], p2[1]) + COORD_EPSILON < Math.min(q1[1], q2[1]) ||
+    Math.max(q1[1], q2[1]) + COORD_EPSILON < Math.min(p1[1], p2[1])
+  ) {
+    return false;
+  }
+
   const o1 = crossProduct(p1, p2, q1);
   const o2 = crossProduct(p1, p2, q2);
   const o3 = crossProduct(q1, q2, p1);
   const o4 = crossProduct(q1, q2, p2);
 
-  const s1 = Math.abs(o1) <= COORD_EPSILON ? 0 : o1 > 0 ? 1 : -1;
-  const s2 = Math.abs(o2) <= COORD_EPSILON ? 0 : o2 > 0 ? 1 : -1;
-  const s3 = Math.abs(o3) <= COORD_EPSILON ? 0 : o3 > 0 ? 1 : -1;
-  const s4 = Math.abs(o4) <= COORD_EPSILON ? 0 : o4 > 0 ? 1 : -1;
+  const s1 = Math.abs(o1) <= CROSS_PRODUCT_EPSILON ? 0 : o1 > 0 ? 1 : -1;
+  const s2 = Math.abs(o2) <= CROSS_PRODUCT_EPSILON ? 0 : o2 > 0 ? 1 : -1;
+  const s3 = Math.abs(o3) <= CROSS_PRODUCT_EPSILON ? 0 : o3 > 0 ? 1 : -1;
+  const s4 = Math.abs(o4) <= CROSS_PRODUCT_EPSILON ? 0 : o4 > 0 ? 1 : -1;
 
-  if (s1 !== s2 && s3 !== s4) return true;
+  // Strict proper intersection requires strictly opposite non-zero orientations on both segments
+  if (s1 * s2 < 0 && s3 * s4 < 0) return true;
   if (s1 === 0 && onSegment(p1, q1, p2)) return true;
   if (s2 === 0 && onSegment(p1, q2, p2)) return true;
   if (s3 === 0 && onSegment(q1, p1, q2)) return true;
@@ -1089,10 +1132,15 @@ export function parseAndValidateWardFeatureCollection(
     totalFeatures: features.length,
     validFeatureCount: wards.length,
     invalidFeatureCount,
+    validGeometryCount: wards.length,
+    invalidGeometryCount: invalidFeatureCount,
     states: Array.from(statesByCode.values()).sort((a, b) => a.name.localeCompare(b.name)),
     lgas: Array.from(lgasByCode.values()).sort((a, b) => a.name.localeCompare(b.name)),
     wards: wards.sort((a, b) => a.name.localeCompare(b.name)),
     duplicateWardCodes,
+    duplicateSourceIdentifiers: [],
+    ambiguousRelationships: [],
+    importSource: 'manual_geojson',
     errors,
   };
 }
@@ -1110,8 +1158,15 @@ export interface AdminGeographyStoreLike {
     data: GeoLgaRecord[] | null;
     error: { message?: string; code?: string } | null;
   }>;
-  listWards: (filters?: { lgaId?: string; search?: string }) => Promise<{
+  listWards: (filters?: {
+    lgaId?: string;
+    lgaIds?: string[];
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => Promise<{
     data: GeoWardRecord[] | null;
+    count?: number | null;
     error: { message?: string; code?: string } | null;
   }>;
   upsertDataset: (payload: {
@@ -1160,7 +1215,7 @@ export interface AdminGeographyStoreLike {
     data: GeoLgaRecord[] | null;
     error: { message?: string; code?: string } | null;
   }>;
-  listWardCodes: () => Promise<{
+  listWardCodes: (wardCodes?: string[]) => Promise<{
     data: Array<{ id: string; ward_code: string }> | null;
     error: { message?: string; code?: string } | null;
   }>;
@@ -1226,23 +1281,51 @@ export function createAdminGeographyStore(
       const { data, error } = await query;
       return { data: (data as GeoLgaRecord[] | null) ?? null, error };
     },
-    async listWards(filters?: { lgaId?: string; search?: string }) {
-      let query = supabase.from('geo_wards').select('*').order('name', { ascending: true });
+    async listWards(filters?: {
+      lgaId?: string;
+      lgaIds?: string[];
+      search?: string;
+      limit?: number;
+      offset?: number;
+    }) {
+      if (!filters?.lgaId && Array.isArray(filters?.lgaIds) && filters.lgaIds.length === 0) {
+        return { data: [], count: 0, error: null };
+      }
+
+      const limit = Math.max(
+        1,
+        Math.min(MAX_GEO_WARDS_PAGE_LIMIT, filters?.limit ?? DEFAULT_GEO_WARDS_PAGE_LIMIT)
+      );
+      const offset = Math.max(0, filters?.offset ?? 0);
+      const hasSearch = Boolean(filters?.search && filters.search.trim().length > 0);
+
+      let query = supabase
+        .from('geo_wards')
+        .select('*', { count: 'exact' })
+        .order('name', { ascending: true });
       if (filters?.lgaId) {
         query = query.eq('lga_id', filters.lgaId);
+      } else if (filters?.lgaIds && filters.lgaIds.length > 0) {
+        query = query.in('lga_id', filters.lgaIds);
       }
-      const { data, error } = await query;
-      let rows = (data as GeoWardRecord[] | null) ?? null;
-      if (rows && filters?.search && filters.search.trim().length > 0) {
-        const needle = filters.search.trim().toLowerCase();
-        rows = rows.filter(
-          (w) =>
-            w.name.toLowerCase().includes(needle) ||
-            w.ward_code.toLowerCase().includes(needle) ||
-            (w.inec_ward_code ?? '').toLowerCase().includes(needle)
-        );
+
+      if (hasSearch) {
+        const needle = filters!.search!.trim().replace(/[%_,()]/g, '');
+        if (needle.length > 0) {
+          query = query.or(
+            `name.ilike.%${needle}%,ward_code.ilike.%${needle}%,inec_ward_code.ilike.%${needle}%`
+          );
+        }
       }
-      return { data: rows, error };
+
+      query = query.range(offset, offset + limit - 1);
+
+      const { data, count, error } = await query;
+      return {
+        data: (data as GeoWardRecord[] | null) ?? null,
+        count: typeof count === 'number' ? count : null,
+        error,
+      };
     },
     async upsertDataset(payload) {
       const { data, error } = await supabase
@@ -1284,7 +1367,25 @@ export function createAdminGeographyStore(
         .select('*');
       return { data: (data as GeoLgaRecord[] | null) ?? null, error };
     },
-    async listWardCodes() {
+    async listWardCodes(wardCodes?: string[]) {
+      if (Array.isArray(wardCodes) && wardCodes.length > 0) {
+        const collected: Array<{ id: string; ward_code: string }> = [];
+        const LOOKUP_CHUNK = 200;
+        for (let i = 0; i < wardCodes.length; i += LOOKUP_CHUNK) {
+          const slice = wardCodes.slice(i, i + LOOKUP_CHUNK);
+          const { data, error } = await supabase
+            .from('geo_wards')
+            .select('id, ward_code')
+            .in('ward_code', slice);
+          if (error) {
+            return { data: null, error };
+          }
+          if (Array.isArray(data)) {
+            collected.push(...(data as Array<{ id: string; ward_code: string }>));
+          }
+        }
+        return { data: collected, error: null };
+      }
       const { data, error } = await supabase
         .from('geo_wards')
         .select('id, ward_code');
@@ -1309,19 +1410,29 @@ export function createAdminGeographyStore(
 
 export async function listGeographyCatalogueWithStore(
   store: AdminGeographyStoreLike,
-  filters?: { stateId?: string; lgaId?: string; search?: string }
+  filters?: {
+    stateId?: string;
+    lgaId?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }
 ): Promise<GeographyServiceResult<AdminGeographyCatalogueResponse>> {
-  const [datasetsRes, statesRes, lgasRes, wardsRes] = await Promise.all([
+  const limit = Math.max(
+    1,
+    Math.min(MAX_GEO_WARDS_PAGE_LIMIT, filters?.limit ?? DEFAULT_GEO_WARDS_PAGE_LIMIT)
+  );
+  const offset = Math.max(0, filters?.offset ?? 0);
+
+  const [datasetsRes, statesRes, lgasRes] = await Promise.all([
     store.listDatasets(),
     store.listStates(),
     store.listLgas(filters?.stateId),
-    store.listWards({ lgaId: filters?.lgaId, search: filters?.search }),
   ]);
 
-  const firstError =
-    datasetsRes.error ?? statesRes.error ?? lgasRes.error ?? wardsRes.error;
-  if (firstError) {
-    if (isMissingGeoCatalogueError(firstError)) {
+  const metaError = datasetsRes.error ?? statesRes.error ?? lgasRes.error;
+  if (metaError) {
+    if (isMissingGeoCatalogueError(metaError)) {
       return {
         ok: true,
         status: 200,
@@ -1330,6 +1441,53 @@ export async function listGeographyCatalogueWithStore(
         states: [],
         lgas: [],
         wards: [],
+        wardPagination: {
+          totalMatching: 0,
+          returned: 0,
+          limit,
+          offset,
+          hasMore: false,
+        },
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: 'database_error',
+      error: 'Unable to load the geographical reference catalogue right now.',
+    };
+  }
+
+  const scopedLgaIds =
+    filters?.stateId && !filters?.lgaId
+      ? (lgasRes.data ?? []).map((l) => l.id)
+      : undefined;
+
+  const wardsRes = await store.listWards({
+    lgaId: filters?.lgaId,
+    lgaIds: scopedLgaIds,
+    search: filters?.search,
+    limit,
+    offset,
+  });
+
+  if (wardsRes.error) {
+    if (isMissingGeoCatalogueError(wardsRes.error)) {
+      return {
+        ok: true,
+        status: 200,
+        migrationReady: false,
+        datasets: [],
+        states: [],
+        lgas: [],
+        wards: [],
+        wardPagination: {
+          totalMatching: 0,
+          returned: 0,
+          limit,
+          offset,
+          hasMore: false,
+        },
       };
     }
     return {
@@ -1377,7 +1535,7 @@ export async function listGeographyCatalogueWithStore(
     sourceDatasetId: l.source_dataset_id,
   }));
 
-  const wards: AdminGeoWardSummary[] = [];
+  const allFilteredWards: AdminGeoWardSummary[] = [];
   for (const w of wardsRes.data ?? []) {
     const lga = lgaMap.get(w.lga_id);
     // When filtered by stateId without lgaId, restrict wards to LGAs inside that state
@@ -1397,7 +1555,7 @@ export async function listGeographyCatalogueWithStore(
         ? [w.bbox_min_lng, w.bbox_min_lat, w.bbox_max_lng, w.bbox_max_lat]
         : geomCheck.bbox ?? null;
 
-    wards.push({
+    allFilteredWards.push({
       id: w.id,
       lgaId: w.lga_id,
       stateId: lga?.state_id ?? null,
@@ -1413,6 +1571,15 @@ export async function listGeographyCatalogueWithStore(
     });
   }
 
+  // Enforce limit/offset even when an in-memory store returned an unsliced array
+  const serverAppliedCount = typeof wardsRes.count === 'number';
+  const wards = serverAppliedCount
+    ? allFilteredWards
+    : allFilteredWards.slice(offset, offset + limit);
+  const totalMatching = serverAppliedCount
+    ? Math.max(wardsRes.count as number, wards.length)
+    : allFilteredWards.length;
+
   return {
     ok: true,
     status: 200,
@@ -1421,55 +1588,67 @@ export async function listGeographyCatalogueWithStore(
     states,
     lgas,
     wards,
+    wardPagination: {
+      totalMatching,
+      returned: wards.length,
+      limit,
+      offset,
+      hasMore: offset + wards.length < totalMatching,
+    },
+  };
+}
+
+export type ValidatedDatasetMetadata = z.infer<typeof datasetMetadataSchema>;
+
+/**
+ * Strips heavy GeoJSON ward geometries from a preview summary before returning
+ * it over HTTP to the browser so state-level previews stay compact (< 50 KB)
+ * instead of echoing megabytes of unused polygon rings back to the client.
+ */
+export function sanitizeGeoImportPreviewForClient(
+  preview: GeoImportPreviewSummary
+): GeoImportPreviewSummary {
+  return {
+    ...preview,
+    wards: [],
   };
 }
 
 /**
- * Handles both Preview (zero DB writes) and Commit (idempotent upsert by stable codes,
- * never touching public.zones, with full admin audit logging) for geographical imports.
+ * Reusable database commit pipeline shared by both direct GRID3 v4.0 state imports
+ * and manual GeoJSON uploads.
+ * - Requires explicit `confirmImport === true` and a valid preview.
+ * - Idempotently upserts `geo_datasets` -> `geo_states` -> `geo_lgas` -> `geo_wards`
+ *   in safe 50-ward batches using the administrator's session-bound Supabase client.
+ * - NEVER touches `public.zones`, `public.zone_wards`, `public.landmarks`, or fare tables.
+ * - Records an entry in `admin_audit_logs`.
  */
-export async function importGeographyCatalogueWithStore(
-  store: AdminGeographyStoreLike,
-  adminProfileId: string,
-  rawPayload: unknown
-): Promise<
+export async function commitValidatedGeographyPreviewWithStore(params: {
+  store: AdminGeographyStoreLike;
+  adminProfileId: string;
+  datasetMeta: ValidatedDatasetMetadata;
+  preview: GeoImportPreviewSummary;
+  confirmImport?: boolean;
+  importSource?: 'grid3_arcgis_v4' | 'manual_geojson';
+  auditExtras?: Record<string, unknown>;
+}): Promise<
   GeographyServiceResult<{
-    mode: 'preview' | 'commit';
+    mode: 'commit';
     preview: GeoImportPreviewSummary;
-    commitResult?: GeoImportCommitCounts;
+    commitResult: GeoImportCommitCounts;
   }>
 > {
-  const parsedRequest = geographyImportRequestSchema.safeParse(rawPayload);
-  if (!parsedRequest.success) {
-    const firstIssue = parsedRequest.error.issues[0];
-    return {
-      ok: false,
-      status: 400,
-      code: 'invalid_payload',
-      error: firstIssue?.message || 'Invalid geographical import request payload.',
-    };
-  }
-
-  const datasetMeta = datasetMetadataSchema.parse(parsedRequest.data.dataset ?? {});
-  const preview = parseAndValidateWardFeatureCollection(parsedRequest.data.geojson);
-
-  // Preview mode performs zero database writes
-  if (parsedRequest.data.mode === 'preview') {
-    return {
-      ok: true,
-      status: 200,
-      mode: 'preview',
-      preview,
-    };
-  }
+  const { store, adminProfileId, datasetMeta, preview, confirmImport } = params;
+  const importSource = params.importSource ?? preview.importSource ?? 'manual_geojson';
 
   // Commit mode requires explicit confirmation and zero validation errors
-  if (parsedRequest.data.confirmImport !== true) {
+  if (confirmImport !== true) {
     return {
       ok: false,
       status: 400,
       code: 'import_confirmation_required',
-      error: 'Review the import preview and explicitly confirm before committing reference geography.',
+      error:
+        'Review the import preview and explicitly confirm before committing reference geography.',
       preview,
     };
   }
@@ -1481,7 +1660,7 @@ export async function importGeographyCatalogueWithStore(
       code: 'invalid_geojson_dataset',
       error:
         preview.errors[0]?.message ||
-        'The uploaded GeoJSON dataset contains validation errors and cannot be imported.',
+        'The geographical dataset contains validation errors and cannot be imported.',
       preview,
     };
   }
@@ -1609,8 +1788,9 @@ export async function importGeographyCatalogueWithStore(
   ).length;
   const lgasCreated = preview.lgas.length - lgasUpdated;
 
-  // 4. Idempotently upsert wards by ward_code (in chunks of 200 to keep payload sizes safe)
-  const existingWardsRes = await store.listWardCodes();
+  // 4. Idempotently upsert wards by ward_code in safe 50-ward batches
+  const incomingWardCodes = preview.wards.map((w) => w.wardCode);
+  const existingWardsRes = await store.listWardCodes(incomingWardCodes);
   if (existingWardsRes.error) {
     return {
       ok: false,
@@ -1623,7 +1803,7 @@ export async function importGeographyCatalogueWithStore(
     (existingWardsRes.data ?? []).map((w) => w.ward_code.toUpperCase())
   );
 
-  const CHUNK_SIZE = 200;
+  const CHUNK_SIZE = 50;
   for (let start = 0; start < preview.wards.length; start += CHUNK_SIZE) {
     const batch = preview.wards.slice(start, start + CHUNK_SIZE).map((w) => {
       const lgaId = lgaIdByCode.get(w.lgaCode);
@@ -1666,6 +1846,14 @@ export async function importGeographyCatalogueWithStore(
 
   const commitResult: GeoImportCommitCounts = {
     datasetKey: datasetMeta.datasetKey,
+    datasetVersion: datasetMeta.datasetVersion,
+    importSource,
+    ...(preview.selectedState
+      ? {
+          selectedStateCode: preview.selectedState.stateCode,
+          selectedStateName: preview.selectedState.stateName,
+        }
+      : {}),
     statesCreated,
     statesUpdated,
     lgasCreated,
@@ -1673,6 +1861,7 @@ export async function importGeographyCatalogueWithStore(
     wardsCreated,
     wardsUpdated,
     totalWardsProcessed: preview.wards.length,
+    failures: preview.invalidFeatureCount,
   };
 
   // 5. Audit log entry (reference import NEVER modifies public.zones)
@@ -1683,10 +1872,12 @@ export async function importGeographyCatalogueWithStore(
     target_id: datasetId,
     before_state: null,
     after_state: {
+      import_source: importSource,
       dataset_key: datasetMeta.datasetKey,
       dataset_name: datasetMeta.datasetName,
       dataset_version: datasetMeta.datasetVersion,
       source_name: datasetMeta.sourceName,
+      source_url: datasetMeta.sourceUrl ?? null,
       states_created: statesCreated,
       states_updated: statesUpdated,
       lgas_created: lgasCreated,
@@ -1694,6 +1885,7 @@ export async function importGeographyCatalogueWithStore(
       wards_created: wardsCreated,
       wards_updated: wardsUpdated,
       total_wards_processed: preview.wards.length,
+      ...(params.auditExtras ?? {}),
     },
     reason: null,
   });
@@ -1705,4 +1897,53 @@ export async function importGeographyCatalogueWithStore(
     preview,
     commitResult,
   };
+}
+
+/**
+ * Handles both Preview (zero DB writes) and Commit (idempotent upsert by stable codes,
+ * never touching public.zones, with full admin audit logging) for manual GeoJSON uploads.
+ */
+export async function importGeographyCatalogueWithStore(
+  store: AdminGeographyStoreLike,
+  adminProfileId: string,
+  rawPayload: unknown
+): Promise<
+  GeographyServiceResult<{
+    mode: 'preview' | 'commit';
+    preview: GeoImportPreviewSummary;
+    commitResult?: GeoImportCommitCounts;
+  }>
+> {
+  const parsedRequest = geographyImportRequestSchema.safeParse(rawPayload);
+  if (!parsedRequest.success) {
+    const firstIssue = parsedRequest.error.issues[0];
+    return {
+      ok: false,
+      status: 400,
+      code: 'invalid_payload',
+      error: firstIssue?.message || 'Invalid geographical import request payload.',
+    };
+  }
+
+  const datasetMeta = datasetMetadataSchema.parse(parsedRequest.data.dataset ?? {});
+  const preview = parseAndValidateWardFeatureCollection(parsedRequest.data.geojson);
+
+  // Preview mode performs zero database writes
+  if (parsedRequest.data.mode === 'preview') {
+    return {
+      ok: true,
+      status: 200,
+      mode: 'preview',
+      preview,
+    };
+  }
+
+  return commitValidatedGeographyPreviewWithStore({
+    store,
+    adminProfileId,
+    datasetMeta,
+    preview,
+    confirmImport: parsedRequest.data.confirmImport,
+    importSource: 'manual_geojson',
+  });
 }
