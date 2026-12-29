@@ -73,7 +73,7 @@ export function RiderAuthScreens({
   screen,
   onSwitchScreen,
   dbConfigured,
-  configuredAppOrigin = null,
+  configuredAppOrigin,
   busy,
   feedback,
   onSignIn,
@@ -161,7 +161,9 @@ export function RiderAuthScreens({
     }
 
     const callbackUrl = buildRiderOAuthCallbackUrl(
-      configuredAppOrigin ? { rawAppUrl: configuredAppOrigin } : undefined
+      configuredAppOrigin !== undefined
+        ? { rawAppUrl: configuredAppOrigin ?? undefined }
+        : undefined
     );
     if (!callbackUrl.ok) {
       setAuthError(callbackUrl.error);
@@ -230,7 +232,9 @@ export function RiderAuthScreens({
     }
 
     const callbackUrl = buildRiderOAuthCallbackUrl(
-      configuredAppOrigin ? { rawAppUrl: configuredAppOrigin } : undefined
+      configuredAppOrigin !== undefined
+        ? { rawAppUrl: configuredAppOrigin ?? undefined }
+        : undefined
     );
     if (!callbackUrl.ok) {
       setAuthError(callbackUrl.error);

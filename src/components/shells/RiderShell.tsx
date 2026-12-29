@@ -882,6 +882,7 @@ export function RiderShell({
             screen="R02"
             onSwitchScreen={() => {}}
             dbConfigured={initialState.dbConfigured}
+            configuredAppOrigin={initialState.configuredAppOrigin ?? null}
             busy={busy}
             feedback={feedback}
             onSignIn={handleLogin}

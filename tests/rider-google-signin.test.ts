@@ -152,6 +152,82 @@ test('Rider Google OAuth Implementation: uses validated canonical NEXT_PUBLIC_AP
   assert.equal(failRes.ok, false);
 });
 
+test('Canonical Origin Wiring & Runtime Env: live server NEXT_PUBLIC_APP_URL resolves preview/prod origins, rejects missing/malformed origins safely, and flows through page -> RiderShell -> RiderAuthScreens', () => {
+  const prevAppUrl = process.env.NEXT_PUBLIC_APP_URL;
+
+  try {
+    // 1. Live runtime NEXT_PUBLIC_APP_URL preview origin builds canonical /auth/callback
+    process.env.NEXT_PUBLIC_APP_URL = PREVIEW_ORIGIN;
+    assert.deepEqual(buildRiderOAuthCallbackUrl({ nodeEnv: 'development' }), {
+      ok: true,
+      redirectTo: `${PREVIEW_ORIGIN}/auth/callback`,
+    });
+
+    // 2. Updating runtime NEXT_PUBLIC_APP_URL to Vercel production immediately updates canonical origin
+    process.env.NEXT_PUBLIC_APP_URL = VERCEL_PROD_ORIGIN;
+    assert.deepEqual(buildRiderOAuthCallbackUrl({ nodeEnv: 'production' }), {
+      ok: true,
+      redirectTo: `${VERCEL_PROD_ORIGIN}/auth/callback`,
+    });
+
+    // 3. Missing or malformed runtime NEXT_PUBLIC_APP_URL returns the intended safe error
+    for (const badValue of [
+      undefined,
+      '',
+      'not-a-valid-url',
+      'http://0.0.0.0:3000',
+      'https://zogbem.vercel.app/unexpected-path',
+    ]) {
+      if (badValue === undefined) {
+        delete process.env.NEXT_PUBLIC_APP_URL;
+      } else {
+        process.env.NEXT_PUBLIC_APP_URL = badValue;
+      }
+      assert.deepEqual(buildRiderOAuthCallbackUrl({ nodeEnv: 'production' }), {
+        ok: false,
+        error:
+          'Google sign-in is temporarily unavailable because the application origin is not configured.',
+      });
+    }
+  } finally {
+    if (prevAppUrl === undefined) {
+      delete process.env.NEXT_PUBLIC_APP_URL;
+    } else {
+      process.env.NEXT_PUBLIC_APP_URL = prevAppUrl;
+    }
+  }
+
+  // 4. Verify complete configuredAppOrigin propagation from server page -> RiderShell -> RiderAuthScreens
+  const riderPage = readProjectFile('src/app/rider/page.tsx');
+  const riderShell = readProjectFile('src/components/shells/RiderShell.tsx');
+  const riderAuth = readProjectFile('src/components/rider/RiderAuthScreens.tsx');
+  const envConfig = readProjectFile('src/config/env.ts');
+
+  assert.match(riderPage, /export const dynamic = 'force-dynamic'/);
+  assert.match(riderPage, /const originValidation = getCanonicalAppOrigin\(\)/);
+  assert.match(
+    riderPage,
+    /configuredAppOrigin:\s*originValidation\.ok\s*\?\s*originValidation\.origin\s*:\s*null/
+  );
+
+  // RiderShell forwards configuredAppOrigin into RiderAuthScreens
+  const shellForwards =
+    riderShell.match(
+      /configuredAppOrigin=\{initialState\.configuredAppOrigin \?\? null\}/g
+    ) ?? [];
+  assert.equal(shellForwards.length, 2);
+
+  // RiderAuthScreens passes server-provided configuredAppOrigin cleanly to buildRiderOAuthCallbackUrl
+  assert.match(riderAuth, /configuredAppOrigin !== undefined/);
+  assert.match(riderAuth, /buildRiderOAuthCallbackUrl\(/);
+
+  // Server origin lookup reads runtime env dynamically (cannot be frozen by Next.js build-time inlining)
+  assert.match(envConfig, /readServerRuntimeEnv\(/);
+  assert.doesNotMatch(envConfig, /run\.app/);
+  assert.doesNotMatch(riderPage, /run\.app/);
+  assert.doesNotMatch(riderShell, /run\.app/);
+});
+
 test('Post-Google OAuth Access Control: returning approved rider reaches dashboard, first-time Google user enters onboarding, and pending/rejected/suspended riders stay restricted', async () => {
   // PKCE callback completes cleanly on canonical origin without mutating rider state
   const exchanged: string[] = [];

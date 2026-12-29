@@ -108,6 +108,41 @@ export function validateCanonicalAppOrigin(
   return { ok: false, reason: 'malformed' };
 }
 
+const CANONICAL_APP_URL_ENV_KEY = 'NEXT_PUBLIC_APP_URL';
+
+/**
+ * Reads a server-side runtime environment variable dynamically so Next.js's
+ * Webpack DefinePlugin cannot freeze `NEXT_PUBLIC_*` lookups to a stale or
+ * undefined build-time literal inside `force-dynamic` pages and route handlers.
+ */
+function readServerRuntimeEnv(name: string): string | undefined {
+  if (typeof window !== 'undefined') {
+    return undefined;
+  }
+  const runtimeProcess = (
+    globalThis as {
+      process?: { env?: Record<string, string | undefined> };
+    }
+  ).process;
+  return runtimeProcess?.env?.[name];
+}
+
+/**
+ * Resolves the configured `NEXT_PUBLIC_APP_URL` value:
+ * - On the server (`typeof window === 'undefined'`), reads the live runtime
+ *   `process.env['NEXT_PUBLIC_APP_URL']` so runtime-injected or updated preview
+ *   and production origins are never frozen to a build-time literal.
+ * - In the browser (`typeof window !== 'undefined'`), falls back to Next.js's
+ *   standard `process.env.NEXT_PUBLIC_APP_URL` replacement when no
+ *   server-validated `configuredAppOrigin` prop was passed.
+ */
+function readConfiguredAppUrlEnv(): string | undefined {
+  if (typeof window === 'undefined') {
+    return readServerRuntimeEnv(CANONICAL_APP_URL_ENV_KEY);
+  }
+  return process.env.NEXT_PUBLIC_APP_URL;
+}
+
 /**
  * Resolves and validates the canonical public origin from NEXT_PUBLIC_APP_URL.
  */
@@ -118,7 +153,7 @@ export function getCanonicalAppOrigin(options?: {
   const raw =
     options && 'rawAppUrl' in options
       ? options.rawAppUrl
-      : process.env.NEXT_PUBLIC_APP_URL;
+      : readConfiguredAppUrlEnv();
   return validateCanonicalAppOrigin(raw, { nodeEnv: options?.nodeEnv });
 }
 
@@ -135,7 +170,7 @@ export interface PublicSupabaseEnv {
 export function getPublicSupabaseEnv(): PublicSupabaseEnv {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? '';
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '';
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
+  const appUrl = readConfiguredAppUrlEnv() ?? 'http://localhost:3000';
 
   const isConfigured =
     isConfiguredEnvValue(url) && isConfiguredEnvValue(anonKey);
