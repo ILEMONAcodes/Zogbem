@@ -95,7 +95,7 @@ export function PilotMapShell({
             onClick={handleLocateMe}
             disabled={locating}
             aria-label="Use current GPS location"
-            className="absolute right-3 bottom-3 z-[400] inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-hairline bg-surface/95 px-3 text-xs font-semibold text-brand-navy shadow-md backdrop-blur-sm transition-colors hover:bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-amber disabled:opacity-60"
+            className="absolute right-3 bottom-3 z-[400] inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-hairline bg-surface/95 px-3 text-xs font-semibold text-brand-navy shadow-md backdrop-blur-sm transition-colors hover:bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-amber disabled:opacity-60"
           >
             <Crosshair className="h-4 w-4 text-brand-amber" aria-hidden="true" />
             <span>{locating ? 'Locating...' : 'Use GPS'}</span>

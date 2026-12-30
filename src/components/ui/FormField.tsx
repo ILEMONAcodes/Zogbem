@@ -36,7 +36,7 @@ export function FormField({
         <input
           id={id}
           aria-invalid={Boolean(error)}
-          className={`min-h-[44px] w-full rounded-xl border bg-surface py-2.5 text-sm text-ink placeholder:text-ink-muted/70 transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-brand-amber disabled:cursor-not-allowed disabled:bg-canvas disabled:text-ink-muted ${
+          className={`min-h-[44px] w-full rounded-2xl border bg-surface py-2.5 text-sm text-ink placeholder:text-ink-muted/70 transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-brand-amber disabled:cursor-not-allowed disabled:bg-canvas disabled:text-ink-muted ${
             leftSlot ? 'pl-10' : 'px-3.5'
           } ${rightSlot ? 'pr-11' : 'pr-3.5'} ${
             error ? 'border-status-danger' : 'border-hairline focus:border-brand-navy'
