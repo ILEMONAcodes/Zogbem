@@ -94,13 +94,9 @@ h3 {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Dot pattern from the landmark artwork (use on orange/teal heroes). */
+/* Clean hero treatment: plain solid base colour, no pattern, no gradient. */
 .zog-pattern {
-  background-image:
-    radial-gradient(rgba(255, 246, 233, 0.35) 2px, transparent 2.5px),
-    radial-gradient(rgba(0, 18, 49, 0.18) 2px, transparent 2.5px);
-  background-size: 26px 26px, 26px 26px;
-  background-position: 0 0, 13px 13px;
+  background-image: none;
 }
 
 /* Rope border strip from the illustration frames. */
@@ -116,6 +112,44 @@ h3 {
     repeating-linear-gradient(45deg, #084d50 0 10px, transparent 10px 20px),
     repeating-linear-gradient(-45deg, #f5a524 0 10px, transparent 10px 20px),
     linear-gradient(#ff6a0d, #ff6a0d);
+}
+
+.zog-glass { background: rgba(255,246,233,0.92); backdrop-filter: blur(10px); box-shadow: 0 12px 32px rgba(0,18,49,0.22); }
+.zog-tile { border-radius: 1.5rem; box-shadow: 0 10px 24px rgba(0,18,49,0.08); }
+.zog-hero-shadow { box-shadow: 0 20px 44px rgba(0,18,49,0.22); }
+
+/* Modern auth: floating form card + segmented toggle. */
+.zog-auth-card {
+  border-radius: 2rem;
+  border: 1px solid rgba(0, 18, 49, 0.06);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 28px 64px rgba(0, 18, 49, 0.18);
+}
+.zog-auth-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: #f3e3c8;
+}
+.zog-auth-toggle button {
+  min-height: 44px;
+  border-radius: 999px;
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: #084d50;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+.zog-auth-toggle button[aria-pressed='true'] {
+  background: #001231;
+  color: #fff6e9;
+  box-shadow: 0 8px 20px rgba(0, 18, 49, 0.28);
+}
+.zog-auth-toggle button:focus-visible {
+  outline: 2px solid #ff6a0d;
+  outline-offset: 2px;
 }
 
 /* Hand-drawn marker ring around one headline word (intro/landing). */

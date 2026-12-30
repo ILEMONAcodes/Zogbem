@@ -83,7 +83,7 @@ export function PilotMapShell({
           />
         ) : (
           <div
-            className={`flex w-full items-center justify-center rounded-xl border border-hairline bg-canvas text-sm text-ink-muted ${heightClass}`}
+            className={`flex w-full items-center justify-center rounded-3xl border border-hairline bg-canvas text-sm text-ink-muted ${heightClass}`}
           >
             Loading Ilorin map viewport...
           </div>
@@ -103,7 +103,7 @@ export function PilotMapShell({
         )}
       </div>
 
-      {caption && <p className="text-xs leading-relaxed text-ink-muted">{caption}</p>}
+      {caption && <p className="px-1 text-xs leading-relaxed opacity-80">{caption}</p>}
     </div>
   );
 }

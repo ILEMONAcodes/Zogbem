@@ -420,7 +420,7 @@ export function PilotMapCanvas({
     <div
       ref={containerRef}
       aria-label={`${BRAND_CONFIG.pilotArea.city} service coverage Leaflet map`}
-      className={`w-full overflow-hidden rounded-xl border border-hairline bg-canvas ${heightClass}`}
+      className={`w-full overflow-hidden rounded-3xl border border-hairline bg-canvas ${heightClass}`}
     />
   );
 }

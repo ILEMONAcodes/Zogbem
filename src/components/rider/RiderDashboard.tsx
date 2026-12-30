@@ -128,7 +128,7 @@ export function RiderDashboard({
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="truncate text-lg font-bold tracking-tight sm:text-xl">
+                <h1 className="truncate text-lg font-black tracking-tight sm:text-xl">
                   {fullName ?? 'Approved Rider'}
                 </h1>
                 <span className="rounded-full bg-brand-amber px-2 py-0.5 text-[10px] font-extrabold tracking-wider text-white uppercase">
@@ -275,17 +275,17 @@ export function RiderDashboard({
           >
             {incomingRequests.length === 0 ? (
               <div className="grid grid-cols-3 gap-2.5">
-                <div className="rounded-xl border border-hairline bg-canvas/60 p-3 text-center">
+                <div className="rounded-3xl border border-hairline bg-canvas/60 p-3 text-center">
                   <p className="text-[11px] font-medium text-ink-muted">Mode</p>
                   <p className="mt-1 text-sm font-bold text-ink capitalize">
                     {availabilityStatus}
                   </p>
                 </div>
-                <div className="rounded-xl border border-hairline bg-canvas/60 p-3 text-center">
+                <div className="rounded-3xl border border-hairline bg-canvas/60 p-3 text-center">
                   <p className="text-[11px] font-medium text-ink-muted">GPS</p>
                   <p className="mt-1 text-sm font-bold text-ink">{gpsState.label}</p>
                 </div>
-                <div className="rounded-xl border border-hairline bg-canvas/60 p-3 text-center">
+                <div className="rounded-3xl border border-hairline bg-canvas/60 p-3 text-center">
                   <p className="text-[11px] font-medium text-ink-muted">Settlement</p>
                   <p className="mt-1 text-sm font-bold text-ink">Cash</p>
                 </div>
